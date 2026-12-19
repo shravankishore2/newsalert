@@ -33,6 +33,7 @@ export type NewsStock = {
   relation: 'direct' | 'competitor' | 'supplier' | 'customer' | 'sector peer'
   direction: 'up' | 'down' | null
   strength: 'low' | 'medium' | 'high' | null
+  called: boolean                    // an up or down call: high impact only. Otherwise `direction` is just good or bad news
   reason: string | null
   t0: number | null
   t0_rule: string | null
@@ -117,7 +118,7 @@ export type Tally = { n: number; right: number; ci_low: number | null; ci_high: 
 type Group = Tally & { key: string }
 export type NewsPerformance = {
   waiting: number; repeats: number; days: number; first_day: string | null; last_day: string | null
-  overall: Tally; by_time: Group[]; by_event: Group[]; by_strength: Group[]
+  overall: Tally; since: Tally & { day: string }; by_time: Group[]; by_event: Group[]; by_strength: (Group & { called: boolean })[]
   latest: { id: number; ticker: string; name: string; event_type: string; direction: 'up' | 'down'; created_at: number; move: number; right: boolean }[]
   speed: { source: string; n: number; half_s: number; most_s: number }[]
 }

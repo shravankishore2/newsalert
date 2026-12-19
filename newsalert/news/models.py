@@ -41,6 +41,16 @@ class Strength(str, Enum):
     high = "high"
 
 
+# Only high-impact news gets an up or down call. Over the first 51 trading days (28 Sep to 18 Dec 2026) medium and low
+# did no better than a coin flip. They are still stored and scored, so the rule can be checked again.
+CALLED_STRENGTHS = frozenset({"high"})
+CALLED_SINCE = "2026-12-19"          # before this day every impact was called
+
+
+def is_call(direction: str | None, strength: str | None) -> bool:
+    return direction in ("up", "down") and strength in CALLED_STRENGTHS
+
+
 class AffectedStock(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ticker: str = Field(min_length=1, max_length=20)

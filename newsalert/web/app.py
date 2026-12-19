@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from pydantic import Field
 
 from ..clients import safe_url
+from ..news.models import is_call
 from . import guest as gv
 from .auth import COOKIE, PasswordCheck, SessionSigner
 from .performance import performance
@@ -162,7 +163,7 @@ def _news_json(conn: sqlite3.Connection, rows: list[sqlite3.Row], info: SiteInfo
     for s in conn.execute(f"SELECT {STOCK_COLS} FROM news_alert_stocks WHERE news_alert_id IN ({qs}) ORDER BY id", ids):
         d = dict(s)
         t = info.tickers.get(d["ticker"], {})
-        d.update(name=t.get("name", ""), sector=t.get("sector", ""))
+        d.update(name=t.get("name", ""), sector=t.get("sector", ""), called=is_call(d["direction"], d["strength"]))
         stocks.setdefault(d.pop("news_alert_id"), []).append(d)
     links: dict[int, list] = {}
     for l in conn.execute(f"""SELECT l.news_alert_id, l.price_alert_id, l.minutes_after, a.symbol, a.move, a.ts, a.direction

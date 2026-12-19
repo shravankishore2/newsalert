@@ -21,10 +21,10 @@ function outcome(s: GuestStock | undefined, index: string) {
   return s.move_since_alert !== null ? <span key="o"><Move v={s.move_since_alert} /> since the alert</span> : null
 }
 
-/** How the call was made, in our own words (never the headline or the model's free text). */
+/** How the news was read, in our own words (never the headline or the model's free text). */
 function how(n: GuestNews) {
   const after = n.latency_s !== null && n.latency_s >= 0 ? `, ${fmtDuration(n.latency_s)} after publication` : ''
-  return n.classifier === 'rules' ? `Called from the type of filing${after}`
+  return n.classifier === 'rules' ? `Read from the type of filing${after}`
     : `Gemini read the headline${n.confidence !== null ? `, ${Math.round(n.confidence * 100)}% sure` : ''}${after}`
 }
 
@@ -119,7 +119,7 @@ export default function GuestApp() {
         <div className="intro">
           <h1>Which way will the news move the stock?</h1>
           <p>QuantRadar watches NSE filings and BusinessLine headlines as they come out, works out which Nifty 500 company each
-            one affects, and calls the direction. Once the session closes, it checks its calls against the price.</p>
+            one affects, and says up or down when the impact is high. Once the session closes, it checks its calls against the price.</p>
           <p className="muted" role="note">{meta.banner}</p>
         </div>
         <div className="toolbar">

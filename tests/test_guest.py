@@ -151,17 +151,16 @@ def test_guest_news_shows_what_it_should(env):
     assert (bl["event_type"], bl["source_name"], bl["url"]) == (
         "order/contract win", "BusinessLine", "https://www.thehindubusinessline.com/a/1")
     alpha, beta = bl["stocks"]
-    assert (alpha["ticker"], alpha["direction"], alpha["strength"]) == ("ALPHA", "up", "medium")
+    assert (alpha["ticker"], alpha["direction"], alpha["strength"], alpha["called"]) == ("ALPHA", "up", "medium", False)
     # move since the alert: last price at/before the alert -> latest, as a fraction
     assert alpha["move_since_alert"] == pytest.approx(RAW_PRICES[2] / RAW_PRICES[0] - 1)
     assert (beta["ret_15m"], beta["abn_15m"]) == (0.004, 0.002)
     assert bl["linked_price_moves"] == [{"symbol": "ALPHA", "direction": 1, "move": 0.0302, "minutes_after": 10.0}]
-    assert bl["reasoning"] == ("Gemini read the article as order/contract win, 85% confident. Expected short-term "
-                               "move: ALPHA (direct): up, medium strength. Also flagged: BETA (sector peer): up, "
-                               "low strength.")
+    assert bl["reasoning"] == ("Gemini read the article as order/contract win, 85% confident. ALPHA (direct): good news, "
+                               "medium impact, no call. Also flagged: BETA (sector peer): good news, low impact, no call.")
     assert nse["source_name"] == "NSE" and nse["classifier"] == "rules"
     assert nse["url"] is None          # NSE requires written permission to link (guest.LINKABLE_SOURCES)
-    assert nse["reasoning"] == "Exchange-filing rule for order/contract win. Expected short-term move: ALPHA (direct): up, medium strength."
+    assert nse["reasoning"] == "Exchange-filing rule for order/contract win. ALPHA (direct): good news, medium impact, no call."
     assert nse["stocks"][0]["ret_close"] == 0.0123 and nse["stocks"][0]["move_since_alert"] is None
 
 

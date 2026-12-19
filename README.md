@@ -21,7 +21,7 @@ never shows that text anyway._
 ## What it is
 
 A 24/7 service reads NSE corporate announcements and BusinessLine's RSS feeds. It
-classifies each item (event type, affected stocks, expected direction and strength) and
+classifies each item (event type, affected stocks, good or bad news, and impact) and
 pushes a news alert to a dashboard within seconds to a few minutes of publication. During
 market hours it also polls Dhan for all 500 stocks plus NIFTY 50 every minute. Those
 prices are used to grade the news calls (an event study against NIFTY), not to generate
@@ -78,9 +78,24 @@ over 51 trading days gave 1,523 up/down calls, counting a stock once per directi
 They are no better than a coin flip: 50.7% right after 15 minutes (CI 48.2–53.3%, n = 1,496),
 49.2% after an hour and 47.2% by the close (CI 44.7–49.7%, n = 1,518). An early lead for calls
 on the company the news is about (60.5% after 15 minutes over the first eight days) didn't
-last. High-impact calls were right 60% of the time after 15 minutes on alerts outside the
-first sample (CI 48–71%, n = 67), too few to rely on. What the impact mark does show is size:
-45% of high-impact stocks had moved over 2% against NIFTY 50 by the close, against 24% of the rest.
+last.
+
+| Impact | Right after 15 min | Right by the close |
+|---|---|---|
+| High | 59% (60 of 102, CI 49–68%) | 57% (59 of 103, CI 48–66%) |
+| Medium | 47% (260 of 553, CI 43–51%) | 41% (231 of 561, CI 37–45%) |
+| Low | 52% (459 of 879, CI 49–56%) | 50% (445 of 893, CI 47–53%) |
+
+So since 19 December 2026 **only high-impact news gets an up or down call**, about two a trading
+day. Medium and low still show whether the news is good or bad, and are still scored, but make no
+claim about the price. High impact isn't proven either: it was picked because it did best over
+these same days, and following its calls would have made about 0.0% against NIFTY by the close,
+before costs. New calls are counted separately on the Model performance page. What high impact does
+show is size: 42% of those stocks had moved over 2% against NIFTY 50 by the close, against 24% of
+the rest.
+
+"Down" calls look better than "up" calls (58% against 42% by the close), but that isn't skill: 58%
+of stocks in the news with no call at all also trailed NIFTY 50 to the close.
 
 ## Sources, licensing, and why news text isn't public
 
@@ -160,9 +175,10 @@ Three tabs: **Alerts**, **Results**, **Model performance**.
 **Alerts: the news feed, in columns.**
 
 - **Positive** (▲ green) and **Negative** (▼ red) sit side by side, with a slimmer
-  **Neutral** column for alerts with no direction. Each shows its count and folds into a
+  **Neutral** column for news that is neither. This describes the news, not where the price
+  is going. Each shows its count and folds into a
   thin rail, remembered per browser. Below 940 px the columns become tabs.
-- **Column placement:** an alert goes into a column by the direction of its **headline
+- **Column placement:** an alert goes into a column by whether it's good or bad for its **headline
   company**, meaning the first "direct" stock, or the first stock if there's none.
 - **One bordered card per alert, always in the same order:** ticker, company and time;
   what happened (the BusinessLine headline, or the kind of NSE filing); a summary clamped
@@ -172,8 +188,9 @@ Three tabs: **Alerts**, **Results**, **Model performance**.
   cards are shorter.
 - **Sorted by day.** Cards sit under Today, Yesterday or the date, newest first, or
   strongest call first within each day. A column shows 12, then a "Show N more" button.
-- **Expected impact** is one mark: the shape gives the direction, the number filled (1 to
-  3) the strength, with the word beside it.
+- **Impact and the call** are one mark. High impact gets triangles and "Expected up" or
+  "Expected down"; medium and low get grey dashes (how many are filled is the impact) and no call.
+  The rule is `CALLED_STRENGTHS` in `newsalert/news/models.py`.
 - **Duplicates are threaded.** Alerts for the same headline company and event type
   within 60 minutes become one entry (newest on top) with "Show N earlier updates".
 - **Opening an alert** grows the card you clicked into its article, and going back (the link,
@@ -233,8 +250,9 @@ Three tabs: **Alerts**, **Results**, **Model performance**.
 
 **Model performance.** Answers in plain words, with the tables folded away underneath:
 - **News calls:** how many were right by the close, against a coin flip, with the range the
-  true rate probably lies in; then by kind of news, by how long you wait and by the impact
-  given, and the latest scored calls one by one. Counted live from the database
+  true rate probably lies in, and how the calls since the high-impact-only rule are doing; then by
+  impact (medium and low too, though they aren't called), by how long you wait and by kind of news,
+  and the latest scored calls one by one. Counted live from the database
   (`/api/performance`), with the event study's rules. Groups under 10 calls are greyed out,
   and there's no verdict before 10 trading days.
 - **Price alerts:** how often a move held for 30 minutes, for what was sent and what the
@@ -437,7 +455,7 @@ npm --prefix web run lint
    - **Start:** each affected stock's return vs NIFTY 50 is measured from the alert
      time, or from the next open for news outside market hours.
    - **Horizons:** +15 min, +1 h and the close, using the live 60-second LTP samples.
-   - **Scoring:** hit rates by event type and by relation (direct vs second-order),
+   - **Scoring:** hit rates by impact, by event type and by relation (direct vs second-order),
      against a random-direction baseline of 50% (exact binomial test, Wilson 95% CI).
    - **Repeats:** a stock counts once per direction and trading day (the first call), so
      several articles on one story are one call.

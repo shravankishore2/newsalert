@@ -185,14 +185,15 @@ def test_performance_counts_calls_from_the_database(env):
     empty = client.get("/api/performance").json()["news"]
     assert empty["overall"]["n"] == 0 and empty["latest"] == [] and empty["speed"] == []
 
-    def call(nid, event, direction, close, m15=None, mode="demo", strength="low", evaluated=True, ticker="ALPHA", day=0):
+    def call(nid, event, direction, close, m15=None, mode="demo", strength="high", evaluated=True, ticker="ALPHA", day=0):
         store.conn.execute("INSERT INTO news_alerts (id, item_id, mode, created_at, published_at, source, event_type, url, classifier) "
                            "VALUES (?,?,?,?,?,'nse',?,'https://example.test','rules')", (nid, nid, mode, T0 + nid + day * 86400, T0 + nid + day * 86400 - 60 * nid, event))
         store.conn.execute("INSERT INTO news_alert_stocks (news_alert_id, ticker, relation, direction, strength, abn_15m, abn_close, "
                            "evaluated_at) VALUES (?,?,'direct',?,?,?,?,?)", (nid, ticker, direction, strength, m15, close, T0 if evaluated else None))
+    call(0, "results", "up", 0.02, strength="low")             # only high impact is called; it doesn't make call 1 a repeat either
     call(1, "results", "up", 0.02, m15=-0.01)                  # right at the close, wrong after 15 minutes
     call(2, "results", "up", -0.01, ticker="BETA")             # wrong
-    call(3, "rating change", "down", -0.03, strength="high")   # right
+    call(3, "rating change", "down", -0.03)                    # right
     call(4, "results", "up", 0.0, ticker="GAMMA")              # a tie: not counted
     call(5, "results", None, 0.05)                             # no call was made
     call(6, "results", "up", None, evaluated=False)            # its session hasn't closed
@@ -206,14 +207,15 @@ def test_performance_counts_calls_from_the_database(env):
     assert 0 < p["overall"]["ci_low"] < 2 / 3 < p["overall"]["ci_high"] < 1
     assert [(g["key"], g["right"], g["n"]) for g in p["by_time"]] == [("15m", 0, 1), ("1h", 0, 0), ("close", 2, 3)]
     assert [(g["key"], g["right"], g["n"]) for g in p["by_event"]] == [("results", 1, 2), ("rating change", 1, 1)]
-    assert [(g["key"], g["n"]) for g in p["by_strength"]] == [("low", 2), ("high", 1)]
+    assert [(g["key"], g["n"], g["called"]) for g in p["by_strength"]] == [("high", 3, True), ("low", 1, False)]
+    assert (p["since"]["day"], p["since"]["n"]) == ("2026-12-19", 0)       # these are from before the rule
     assert [(x["id"], x["right"]) for x in p["latest"]] == [(3, True), (2, False), (1, True)]
     assert p["latest"][0]["name"] == "Alpha Industries Ltd."
     call(9, "results", "up", 0.02, day=1)                      # the same call on another day does count
     store.conn.commit()
     p2 = client.get("/api/performance").json()["news"]
     assert (p2["overall"]["right"], p2["overall"]["n"], p2["days"], p2["repeats"]) == (3, 4, 2, 1)
-    assert p["speed"][0]["n"] == 7 and p["speed"][0]["half_s"] <= p["speed"][0]["most_s"]
+    assert p["speed"][0]["n"] == 8 and p["speed"][0]["half_s"] <= p["speed"][0]["most_s"]
 
 
 def test_parse_results_handles_missing_sections():

@@ -25,6 +25,8 @@ function span(text: string | null | undefined) {
   return a === b ? f(a, true) : `${f(a, a.getUTCFullYear() !== b.getUTCFullYear())} to ${f(b, true)}`
 }
 
+const day = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long' })
+
 function verdict(t: Tally, days: number) {
   if (t.n < ENOUGH) return `Too few to judge: it takes at least ${ENOUGH}.`
   // Calls made on one day rise and fall together, so a few days are fewer answers than they look
@@ -81,20 +83,24 @@ function NewsCalls({ p, me }: { p: NewsPerformance; me: Me }) {
       <h2 id="p-news">News calls</h2>
       <Headline rate={whole(t.right / t.n)}>of our news calls were right: {count(t.right)} of {count(t.n)}. <b>{verdict(t, p.days)}</b></Headline>
       <Scale t={t} />
+      <p className="page-note">Only high-impact news gets an up or down call. Medium and low did no better than a coin flip, so we stopped calling them
+        on {day(p.since.day)}. High impact was picked for doing best up to then, so the real test is the calls since: {p.since.n
+          ? `${count(p.since.right)} of ${count(p.since.n)} right so far` : 'none scored yet'}.</p>
       <p className="page-note">When we say up, the stock has to do better than {me.index_name} from the alert to the close; when we say down, worse. The
         shaded part is where the true rate probably lies: more calls will narrow it. Counted over {p.days} trading day{p.days === 1 ? '' : 's'}
         , {span(`${p.first_day} ${p.last_day}`)}.{p.repeats > 0 ? ` ${count(p.repeats)} repeat${p.repeats === 1 ? '' : 's'} of a story already counted ${p.repeats === 1 ? 'is' : 'are'} left out.` : ''}{waiting}</p>
 
       <div className="perf-split">
         <div>
-          <h3>By kind of news</h3>
-          <Bars coin rows={rows(p.by_event, eventLabel)} />
+          <h3>By impact</h3>
+          <Bars coin rows={[...p.by_strength].sort((a, b) => IMPACT.indexOf(a.key) - IMPACT.indexOf(b.key))
+            .map((x) => ({ ...x, label: `${eventLabel(x.key)}${x.called ? '' : ', not called'}` }))} />
+          <h3>High impact, by how long you wait</h3>
+          <Bars coin rows={rows(p.by_time, (k) => WHEN[k])} />
         </div>
         <div>
-          <h3>By how long you wait</h3>
-          <Bars coin rows={rows(p.by_time, (k) => WHEN[k])} />
-          <h3>By the impact we gave it</h3>
-          <Bars coin rows={rows([...p.by_strength].sort((a, b) => IMPACT.indexOf(a.key) - IMPACT.indexOf(b.key)), (k) => `${eventLabel(k)} impact`)} />
+          <h3>High impact, by kind of news</h3>
+          <Bars coin rows={rows(p.by_event, eventLabel)} />
         </div>
       </div>
       <p className="muted">The mark in each bar is a coin flip. Grey bars have fewer than {FEW} calls, too few to mean anything.</p>

@@ -88,7 +88,7 @@ function NewsCard({ thread, me, fresh }: { thread: Thread; me: Me; fresh: boolea
 function PriceCard({ a, me }: { a: Alert; me: Me }) {
   return (
     <Card time={fmtTime(a.ts, me.timezone)} source="Price move"
-      stock={{ ticker: a.symbol, name: a.name, relation: 'direct', direction: a.move > 0 ? 'up' : 'down', strength: null }}
+      stock={{ ticker: a.symbol, name: a.name, relation: 'direct', direction: a.move > 0 ? 'up' : 'down', strength: null, called: false }}
       title={<Link to={`/alerts/${a.id}`} className="stretched">
         {a.move > 0 ? 'Up' : 'Down'} {Math.abs(a.move * 100).toFixed(2)}% in {Math.round((a.ts - a.ref_ts) / 60)} min</Link>}
       moves={a.linked_news.length > 0 ? <span>{Math.round(a.linked_news[0].minutes_after)} min after news on the stock</span> : null} />

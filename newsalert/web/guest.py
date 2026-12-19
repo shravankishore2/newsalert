@@ -45,7 +45,7 @@ SOURCE_NAME = {"nse": "NSE", "businessline": "BusinessLine"}
 LINKABLE_SOURCES = frozenset({"businessline"})
 GUEST_NEWS_FIELDS = ("id", "created_at", "published_at", "latency_s", "source", "source_name", "url",
                      "event_type", "classifier", "confidence", "reasoning", "stocks", "linked_price_moves")
-GUEST_STOCK_FIELDS = ("ticker", "name", "sector", "relation", "direction", "strength",
+GUEST_STOCK_FIELDS = ("ticker", "name", "sector", "relation", "direction", "strength", "called",
                       "move_since_alert", "ret_15m", "ret_1h", "ret_close", "abn_15m", "abn_1h", "abn_close")
 GUEST_LINK_FIELDS = ("symbol", "direction", "move", "minutes_after")
 
@@ -163,10 +163,11 @@ class SlotStream(StreamingResponse):
 # -- the sanitised alert -------------------------------------------------------------------
 
 def _effect(s: dict) -> str:
-    d = s.get("direction")
-    if d not in ("up", "down"):
-        return f"{s['ticker']} ({s['relation']}): no clear direction"
-    return f"{s['ticker']} ({s['relation']}): {d}" + (f", {s['strength']} strength" if s.get("strength") else "")
+    who, d = f"{s['ticker']} ({s['relation']})", s.get("direction")
+    if s.get("called"):
+        return f"{who}: expected {d}, {s['strength']} impact"
+    lean = {"up": "good news", "down": "bad news"}.get(d, "neither good nor bad news")
+    return f"{who}: {lean}" + (f", {s['strength']} impact" if s.get("strength") else "") + ", no call"
 
 
 def reasoning(n: dict, stocks: list[dict]) -> str:
@@ -180,7 +181,7 @@ def reasoning(n: dict, stocks: list[dict]) -> str:
     if not stocks:
         return f"{how}. No listed stock flagged as materially affected."
     main = next((s for s in stocks if s["relation"] == "direct"), stocks[0])
-    text = f"{how}. Expected short-term move: {_effect(main)}."
+    text = f"{how}. {_effect(main)}."
     others = [s for s in stocks if s is not main]
     if others:
         text += " Also flagged: " + "; ".join(_effect(s) for s in others) + "."

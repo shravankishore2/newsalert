@@ -8,6 +8,7 @@ export type GuestStock = {
   relation: 'direct' | 'competitor' | 'supplier' | 'customer' | 'sector peer'
   direction: 'up' | 'down' | null
   strength: 'low' | 'medium' | 'high' | null
+  called: boolean
   move_since_alert: number | null
   ret_15m: number | null
   ret_1h: number | null

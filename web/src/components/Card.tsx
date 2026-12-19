@@ -3,7 +3,7 @@ import type { Tone } from '../news'
 import { companyName } from '../news'
 import { Mark, Signal } from './Bits'
 
-type Stock = { ticker: string; name?: string; relation: string; direction: 'up' | 'down' | null; strength: 'low' | 'medium' | 'high' | null }
+type Stock = { ticker: string; name?: string; relation: string; direction: 'up' | 'down' | null; strength: 'low' | 'medium' | 'high' | null; called: boolean }
 const toneOf = (d: Stock['direction']): Tone => (d === 'up' ? 'pos' : d === 'down' ? 'neg' : 'neu')
 const MAX_OTHERS = 3
 
@@ -27,11 +27,11 @@ export default function Card({ time, stock, title, summary, others = [], moves, 
       {note && <p className="note">{note}</p>}
       {others.length > 0 && (
         <p className="also">Also {others.slice(0, MAX_OTHERS).map((s) => (
-          <span key={`${s.ticker}-${s.relation}`} title={s.relation}><Mark tone={toneOf(s.direction)} />{s.ticker}</span>
+          <span key={`${s.ticker}-${s.relation}`} title={s.relation}>{s.called && <Mark tone={toneOf(s.direction)} />}{s.ticker}</span>
         ))}{hidden > 0 && `and ${hidden} more`}</p>
       )}
       <div className="card-foot">
-        {!quiet && <Signal direction={stock?.direction ?? null} strength={stock?.strength ?? null} />}
+        {!quiet && stock && <Signal {...stock} />}
         <span className="src">{source}</span>
       </div>
       {children}

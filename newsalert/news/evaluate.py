@@ -24,6 +24,7 @@ from typing import Callable, Iterable
 from ..market import IST, MarketCalendar
 from ..replay import percentile, wilson
 from ..store import Store
+from .models import is_call
 
 PriceFn = Callable[[str, float, float], list[tuple[int, float]]]   # symbol, start (excl), end (incl)
 HORIZONS = (("15m", 15 * 60), ("1h", 60 * 60))
@@ -127,7 +128,7 @@ def hit_stats(rows: list[tuple[str, float | None]]) -> dict:
 def render_news_results(store: Store, *, generated: datetime, min_n: int = 30, mode: str = "live") -> str:
     rows = store.conn.execute(
         """SELECT a.event_type, s.relation, s.direction, s.abn_15m, s.abn_1h, s.abn_close, a.source, s.evaluated_at,
-                  s.ticker, COALESCE(s.t0, a.created_at)
+                  s.ticker, COALESCE(s.t0, a.created_at), s.strength
            FROM news_alert_stocks s JOIN news_alerts a ON a.id = s.news_alert_id WHERE a.mode = ?
            ORDER BY a.created_at, s.id""", (mode,)).fetchall()
     alerts = store.conn.execute("SELECT created_at, published_at, source FROM news_alerts WHERE mode=?", (mode,)).fetchall()
@@ -184,6 +185,10 @@ def render_news_results(store: Store, *, generated: datetime, min_n: int = 30, m
 
     ev = calls
     table("Direction hit rate: all", [("All directional calls", ev)])
+    # counted as the rule works: a high-impact call isn't a repeat of medium or low news that was never called
+    by_impact = first_calls(priced, lambda r: (r[8], r[2], datetime.fromtimestamp(r[9], IST).date(), is_call(r[2], r[10])))
+    table("Direction hit rate by impact (only high is shown as a call)",
+          [(k.capitalize(), [r for r in by_impact if r[10] == k]) for k in ("high", "medium", "low")])
     types = sorted({r[0] for r in ev})
     table("Direction hit rate by event type", [(t, [r for r in ev if r[0] == t]) for t in types])
     table("Direction hit rate by relation",

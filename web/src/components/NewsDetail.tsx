@@ -60,7 +60,7 @@ export default function NewsDetail({ me, id }: { me: Me; id: number }) {
                       <td><strong className="tk">{s.ticker}</strong>
                         <span className="sub">{s.t0 ? `from ${fmtTime(s.t0, tz)}, ${s.t0_rule}` : s.eval_note ?? 'Not measured'}</span></td>
                       <td><Move v={s.abn_15m} /></td><td><Move v={s.abn_1h} /></td><td><Move v={s.abn_close} /></td>
-                      <td>{!s.direction ? 'No call' : !s.abn_close ? '—' : (s.direction === 'up') === (s.abn_close > 0) ? 'Right' : 'Wrong'}</td>
+                      <td>{!s.called ? 'No call' : !s.abn_close ? '—' : (s.direction === 'up') === (s.abn_close > 0) ? 'Right' : 'Wrong'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -75,16 +75,18 @@ export default function NewsDetail({ me, id }: { me: Me; id: number }) {
             <ul className="calls">
               {n.stocks.map((s) => (
                 <li key={`${s.ticker}-${s.relation}`}>
-                  <div className="who-row"><strong className="tk">{s.ticker}</strong>{s.direction && <Signal direction={s.direction} strength={s.strength} />}</div>
-                  <p>{s.direction ? `Expected to go ${s.direction}` : `No direction called${s.strength ? `, ${s.strength} impact` : ''}`}{s.relation !== 'direct' ? `, as a ${s.relation}` : ''}.
+                  <div className="who-row"><strong className="tk">{s.ticker}</strong><Signal {...s} /></div>
+                  <p>{s.direction === 'up' ? 'Good news' : s.direction === 'down' ? 'Bad news' : 'Neither clearly good nor bad'}{s.relation !== 'direct' ? `, as a ${s.relation}` : ''}.{!s.called && ' No call.'}
                     {n.classifier === 'gemini' && s.reason ? ` ${s.reason}` : ''}</p>
                 </li>
               ))}
             </ul>
+            {n.stocks.some((s) => !s.called) && <p className="secondary">Only high-impact news gets an up or down call. On the rest
+              we were <Link to="/performance">no better than a coin flip</Link>.</p>}
             <p className="secondary">{n.classifier === 'gemini'
               ? <>Gemini read the headline and feed summary{n.confidence !== null ? `, and was ${Math.round(n.confidence * 100)}% sure` : ''}.</>
-              : <>Local rules matched the filing's subject. NSE text is never stored or sent to a model, and a direction is given only where the
-                type of filing implies one.</>}</p>
+              : <>Local rules matched the filing's subject. NSE text is never stored or sent to a model, and it counts as good or bad only where the
+                type of filing makes that clear.</>}</p>
           </section>
           {n.linked_price_alerts.length > 0 && (
             <section aria-labelledby="lk">

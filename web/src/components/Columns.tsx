@@ -8,6 +8,11 @@ import { Mark } from './Bits'
 
 export type Row = { key: string; t: number; tone: Tone; alerts: number; strength: number; node: ReactNode }
 const TITLES: Record<Tone, string> = { pos: 'Positive', neg: 'Negative', neu: 'Neutral' }
+const NOTES: Record<Tone, string> = {
+  pos: 'Good news for the company. Only high impact gets an up call.',
+  neg: 'Bad news for the company. Only high impact gets a down call.',
+  neu: 'News that’s neither clearly good nor clearly bad.',
+}
 const TONES = ['pos', 'neg', 'neu'] as const
 const SHUT_KEY = 'quantradar.collapsed'
 const FIRST = 12           // how many a column shows before "Show more"
@@ -42,7 +47,7 @@ export function DayList({ rows, tz, empty }: { rows: Row[]; tz: string; empty: s
   ))
 }
 
-/** Positive and negative calls side by side, with everything that has no direction in a narrower third column.
+/** Good and bad news side by side, with everything that is neither in a narrower third column.
  *  Each folds into a thin rail that keeps its count. On phones the three become tabs. */
 export default function Columns({ rows, tz, loading, sort }: { rows: Row[]; tz: string; loading: boolean; sort: Sort }) {
   const [tab, setTab] = useState<Tone>('pos')
@@ -71,7 +76,7 @@ export default function Columns({ rows, tz, loading, sort }: { rows: Row[]; tz: 
 
   return (
     <>
-      <div ref={row} className="tabs slides" data-tone={tab} role="tablist" aria-label="Direction">
+      <div ref={row} className="tabs slides" data-tone={tab} role="tablist" aria-label="Good, bad or neither">
         {TONES.map((k) => (
           <button key={k} type="button" role="tab" aria-selected={tab === k} className={`t-${k}`} onClick={() => setTab(k)}>
             <Mark tone={k} />{TITLES[k]} <span className="count num">{count(k)}</span>
@@ -92,7 +97,7 @@ export default function Columns({ rows, tz, loading, sort }: { rows: Row[]; tz: 
                   {shut.includes(k) ? 'Show' : 'Hide'}<span className="sr-only"> {TITLES[k]}</span></button>
               </h2>
               <div id={`c-${k}`} className="col-body">
-                {k === 'neu' && <p className="col-note">News that doesn’t say which way the price should go.</p>}
+                <p className="col-note">{NOTES[k]}</p>
                 <DayList rows={rest > 0 ? list.slice(0, FIRST) : list} tz={tz} empty={loading ? 'Loading…' : 'None.'} />
                 {rest > 0 && <button type="button" className="btn show-rest" onClick={(e) => showRest(k, e.currentTarget.parentElement)}>Show {rest} more</button>}
               </div>
