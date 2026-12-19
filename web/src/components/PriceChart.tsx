@@ -57,7 +57,7 @@ export default function PriceChart(p: Props) {
   const W = useWidth(wrapRef)
   const narrow = W < 560
   const H = narrow ? 230 : 280
-  const M = { top: 16, right: narrow ? 92 : 118, bottom: 30, left: narrow ? 44 : 52 }
+  const M = { top: 22, right: narrow ? 92 : 124, bottom: 30, left: narrow ? 44 : 52 }
   const s = useMemo(() => rebase(p.prices, p.refTs), [p.prices, p.refTs])
   const ix = useMemo(() => rebase(p.index, p.refTs), [p.index, p.refTs])
 
@@ -75,6 +75,9 @@ export default function PriceChart(p: Props) {
   const Y = (v: number) => M.top + (1 - (v - lo) / (hi - lo)) * ih
   const path = (d: [number, number, number][]) => d.map(([t, v], i) => `${i ? 'L' : 'M'}${X(t).toFixed(1)},${Y(v).toFixed(1)}`).join('')
   const yTicks = niceTicks(lo, hi)
+  // enough decimals that neighbouring ticks never round to the same or an uneven label
+  const tickStep = yTicks.length > 1 ? (yTicks[1] - yTicks[0]) * 100 : 1
+  const tickDigits = [0, 1, 2].find((d) => Math.abs(tickStep - Number(tickStep.toFixed(d))) < 1e-6) ?? 2
   const step = Math.max(900, Math.round((x1 - x0) / (narrow ? 4 : 6) / 900) * 900)
   const xt = [] as number[]
   for (let t = Math.ceil(x0 / step) * step; t <= x1; t += step) xt.push(t)
@@ -98,9 +101,8 @@ export default function PriceChart(p: Props) {
       <div className="chart-legend">
         <span><span className="swatch" style={{ background: 'var(--series-1)' }} />{p.symbol}</span>
         <span><span className="swatch" style={{ background: 'var(--series-2)' }} />{p.indexName}</span>
-        <span className="muted">% change since {p.baseLabel ?? 'the reference price'} ({fmtTime(p.refTs, p.tz)} {tzAbbr(p.tz)})</span>
-        <span className="spacer" />
-        <button className="linkish" onClick={() => setTable((v) => !v)}>{table ? 'Hide data table' : 'Show data table'}</button>
+        <span className="muted">% since {p.baseLabel ?? 'the reference price'} ({fmtTime(p.refTs, p.tz)} {tzAbbr(p.tz)})</span>
+        <button type="button" className="text-btn" onClick={() => setTable((v) => !v)}>{table ? 'Hide table' : 'Show as table'}</button>
       </div>
       <div className="chart-wrap" ref={wrapRef}>
         <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} role="img"
@@ -109,7 +111,7 @@ export default function PriceChart(p: Props) {
           {yTicks.map((v) => (
             <g key={v}>
               <line className={v === 0 ? 'zero' : 'gridline'} x1={M.left} x2={W - M.right} y1={Y(v)} y2={Y(v)} />
-              <text className="axis-label" x={M.left - 8} y={Y(v) + 4} textAnchor="end">{pct(v, 1)}</text>
+              <text className="axis-label" x={M.left - 8} y={Y(v) + 4} textAnchor="end">{pct(v, tickDigits)}</text>
             </g>
           ))}
           {xt.map((t) => (
@@ -120,12 +122,12 @@ export default function PriceChart(p: Props) {
             : ([[p.refTs, 'Reference', 'end', -4], [p.alertTs, 'Alert', 'start', 4]] as const)).map(([t, label, anchor, dx]) => (
             <g key={label}>
               <line className="marker" x1={X(t)} x2={X(t)} y1={M.top} y2={H - M.bottom} />
-              <text className="marker-label" x={X(t) + dx} y={M.top + 10} textAnchor={anchor}>{label}</text>
+              <text className="marker-label" x={X(t) + dx} y={M.top - 8} textAnchor={anchor}>{label}</text>
             </g>
           ))}
           {ix.length > 1 && <path className="series" d={path(ix)} style={{ stroke: 'var(--series-2)' }} />}
-          <path className="series" d={path(s)} style={{ stroke: 'var(--series-1)' }} />
-          <text className="end-label" x={X(lastS[0]) + 8} y={yS + 4}>{p.symbol} {pct(lastS[1], 1)}</text>
+          <path className="series is-stock" d={path(s)} style={{ stroke: 'var(--series-1)' }} />
+          <text className="end-label is-stock" x={X(lastS[0]) + 8} y={yS + 4}>{p.symbol} {pct(lastS[1], 1)}</text>
           {lastI && <text className="end-label" x={X(lastI[0]) + 8} y={yI + 4}>{p.indexName} {pct(lastI[1], 1)}</text>}
           {hs && (
             <g>

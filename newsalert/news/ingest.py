@@ -30,6 +30,7 @@ from typing import Awaitable, Callable
 
 import httpx
 
+from ..clients import fetch_feed, safe_url
 from ..market import IST
 from ..store import Store
 from .gemini import GeminiClassifier, GeminiError, ItemIn, QuotaExhausted
@@ -106,22 +107,22 @@ class NewsService:
             headers["If-Modified-Since"] = feed.last_modified
         now = self.clock()
         try:
-            resp = await self.http.get(feed.url, headers=headers, follow_redirects=True)
+            status, resp_headers, content = await fetch_feed(self.http, feed.url, headers)
         except httpx.HTTPError as e:
             feed.health.update(ok=False, error=type(e).__name__, checked_at=now)
             return 0
-        if resp.status_code == 304:
+        if status == 304:
             feed.health.update(ok=True, error=None, checked_at=now, last_ok_at=now, new=0)
             return 0
-        if resp.status_code != 200:
-            feed.health.update(ok=False, error=f"HTTP {resp.status_code}", checked_at=now)
+        if status != 200:
+            feed.health.update(ok=False, error=f"HTTP {status}", checked_at=now)
             return 0
         try:
-            root = ET.fromstring(resp.content)
+            root = ET.fromstring(content)
         except ET.ParseError:
             feed.health.update(ok=False, error="bad XML", checked_at=now)
             return 0
-        feed.etag, feed.last_modified = resp.headers.get("etag"), resp.headers.get("last-modified")
+        feed.etag, feed.last_modified = resp_headers.get("etag"), resp_headers.get("last-modified")
         new = 0
         items = root.findall(".//item")
         for it in items:
@@ -135,6 +136,7 @@ class NewsService:
         key = (it.findtext("guid") or "").strip() or link
         if not key:
             return 0
+        link = safe_url(link) or ""               # never store a javascript:/data: link
         if self.store.conn.execute("SELECT 1 FROM news_items WHERE key=?", (key,)).fetchone():
             return 0
         published = _ts(it.findtext("pubDate") or "")

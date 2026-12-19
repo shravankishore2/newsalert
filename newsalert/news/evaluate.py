@@ -10,6 +10,8 @@ For each affected stock of each news alert:
   are ties and excluded. The baseline is a random up/down call, which hits 50% in
   expectation whatever the returns are, so each group's hit rate is tested against 0.5
   with an exact two-sided binomial test, alongside a Wilson 95% interval.
+- One story often arrives as a filing and then as several articles. They share one price move,
+  so a stock counts once per direction and trading day: the first call that has a price.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from __future__ import annotations
 import math
 import time
 from datetime import datetime, timedelta
-from typing import Callable
+from typing import Callable, Iterable
 
 from ..market import IST, MarketCalendar
 from ..replay import percentile, wilson
@@ -94,14 +96,20 @@ def evaluate_pending(store: Store, cal: MarketCalendar, prices: PriceFn, index: 
 
 # --- statistics -----------------------------------------------------------------------------
 
+def first_calls(calls: Iterable, key: Callable) -> list:
+    """Keep the first of each run of repeats. `calls` oldest first; `key` gives (ticker, direction, trading day)."""
+    seen: set = set()
+    return [c for c in calls if (k := key(c)) not in seen and not seen.add(k)]
+
+
 def binom_two_sided(k: int, n: int, p: float = 0.5) -> float:
     """Exact two-sided binomial p-value (sum of outcomes no more likely than k)."""
     if n == 0:
         return math.nan
-    pk = math.comb(n, k) * p ** k * (1 - p) ** (n - k)
-    total = sum(math.comb(n, i) * p ** i * (1 - p) ** (n - i) for i in range(n + 1)
-                if math.comb(n, i) * p ** i * (1 - p) ** (n - i) <= pk * (1 + 1e-9))
-    return min(1.0, total)
+    # in logs: the plain coefficients stop fitting in a float at n = 1030
+    logs = [math.lgamma(n + 1) - math.lgamma(i + 1) - math.lgamma(n - i + 1) + i * math.log(p) + (n - i) * math.log(1 - p)
+            for i in range(n + 1)]
+    return min(1.0, math.fsum(math.exp(x) for x in logs if x <= logs[k] + 1e-9))
 
 
 def hit_stats(rows: list[tuple[str, float | None]]) -> dict:
@@ -118,12 +126,16 @@ def hit_stats(rows: list[tuple[str, float | None]]) -> dict:
 
 def render_news_results(store: Store, *, generated: datetime, min_n: int = 30, mode: str = "live") -> str:
     rows = store.conn.execute(
-        """SELECT a.event_type, s.relation, s.direction, s.abn_15m, s.abn_1h, s.abn_close, a.source, s.evaluated_at
-           FROM news_alert_stocks s JOIN news_alerts a ON a.id = s.news_alert_id WHERE a.mode = ?""", (mode,)).fetchall()
+        """SELECT a.event_type, s.relation, s.direction, s.abn_15m, s.abn_1h, s.abn_close, a.source, s.evaluated_at,
+                  s.ticker, COALESCE(s.t0, a.created_at)
+           FROM news_alert_stocks s JOIN news_alerts a ON a.id = s.news_alert_id WHERE a.mode = ?
+           ORDER BY a.created_at, s.id""", (mode,)).fetchall()
     alerts = store.conn.execute("SELECT created_at, published_at, source FROM news_alerts WHERE mode=?", (mode,)).fetchall()
     items = store.conn.execute("SELECT COUNT(*), MIN(fetched_at), MAX(fetched_at) FROM news_items").fetchone()
     by_status = dict(store.conn.execute("SELECT status, COUNT(*) FROM news_items GROUP BY status").fetchall())
     evaluated = [r for r in rows if r[7] is not None]
+    priced = [r for r in evaluated if r[2] and any(x is not None for x in r[3:6])]
+    calls = first_calls(priced, lambda r: (r[8], r[2], datetime.fromtimestamp(r[9], IST).date()))
 
     def fmt_rng(a, b):
         f = lambda t: datetime.fromtimestamp(t, IST).strftime("%Y-%m-%d %H:%M IST")
@@ -145,6 +157,8 @@ def render_news_results(store: Store, *, generated: datetime, min_n: int = 30, m
          "Horizons that would run past the close are left empty.",
          "- **Hit:** the abnormal return has the predicted sign. Ties excluded. Calls without a direction "
          "(most rule-classified NSE filings) are counted but not scored.",
+         "- **Repeats:** a stock counts once per direction and trading day (the first call), because later articles "
+         f"on the same story share its price move. {len(priced) - len(calls):,} repeats left out.",
          "- **Baseline:** a random up/down call hits 50% in expectation, so each hit rate is tested against 50% "
          "(exact two-sided binomial test) with a Wilson 95% CI.", ""]
 
@@ -168,7 +182,7 @@ def render_news_results(store: Store, *, generated: datetime, min_n: int = 30, m
             L.append("| — | — | 0 | — | — | no evaluated alerts yet |")
         L.append("")
 
-    ev = evaluated
+    ev = calls
     table("Direction hit rate: all", [("All directional calls", ev)])
     types = sorted({r[0] for r in ev})
     table("Direction hit rate by event type", [(t, [r for r in ev if r[0] == t]) for t in types])

@@ -3,6 +3,17 @@ import type { Alert, NewsAlert, Status } from './api'
 
 export type Conn = 'connecting' | 'open' | 'reconnecting'
 
+/** The browser can keep a page you left in memory with its stream still open, and each one uses up a connection
+ *  (browsers allow 6 per host over plain HTTP). So close the stream on leaving, and reload if that page is brought
+ *  back, so it also picks up what it missed. Returns the clean-up. */
+export function closeOnLeave(es: EventSource) {
+  const leave = () => es.close()
+  const back = (e: PageTransitionEvent) => { if (e.persisted) location.reload() }
+  addEventListener('pagehide', leave)
+  addEventListener('pageshow', back)
+  return () => { es.close(); removeEventListener('pagehide', leave); removeEventListener('pageshow', back) }
+}
+
 /** One EventSource for the whole app: status snapshots + news alerts + price alerts pushed by the server.
  *  The browser reconnects by itself and resumes with Last-Event-ID, so no alert is lost. */
 export function useStream(enabled: boolean, onAlert: (a: Alert) => void, onNews: (n: NewsAlert) => void,
@@ -34,7 +45,7 @@ export function useStream(enabled: boolean, onAlert: (a: Alert) => void, onNews:
         authRef.current()
       }
     }
-    return () => es.close()
+    return closeOnLeave(es)
   }, [enabled])
 
   return { status, conn }

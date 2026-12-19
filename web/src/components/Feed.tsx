@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useState } from 'react'
-import { api, fmtDate, fmtTime, pct, tzAbbr, type Alert, type Me } from '../api'
-import type { Conn } from '../stream'
+import { api, fmtTime, pct, type Alert, type Me } from '../api'
+import { moveShelf } from '../details'
+import { companyName } from '../news'
+import { Move } from './Bits'
+import { DayList, type Row } from './Columns'
 import Link from './Link'
+import { CompanySearch, Select } from './Pickers'
 
-type Filters = { sector: string; direction: '' | 'up' | 'down'; q: string }
-const EMPTY: Filters = { sector: '', direction: '', q: '' }
+type Filters = { sector: string; direction: '' | 'up' | 'down'; q: string; symbol: string }
+const EMPTY: Filters = { sector: '', direction: '', q: '', symbol: '' }
 
 function matches(a: Alert, f: Filters) {
   if (f.sector && a.sector !== f.sector) return false
+  if (f.symbol && a.symbol !== f.symbol) return false
   if (f.direction && (a.direction > 0 ? 'up' : 'down') !== f.direction) return false
   if (f.q) {
     const q = f.q.toLowerCase()
@@ -17,45 +22,26 @@ function matches(a: Alert, f: Filters) {
   return true
 }
 
-export function Direction({ d }: { d: 1 | -1 }) {
-  return d > 0
-    ? <span className="dir up"><span className="arrow" aria-hidden="true">▲</span>Up</span>
-    : <span className="dir down"><span className="arrow" aria-hidden="true">▼</span>Down</span>
-}
-
-/** One-line "why it passed" summary from the stored filter numbers. */
+/** Why the move got through the filters, from the stored numbers. */
 function why(a: Alert, indexName: string) {
-  const parts: React.ReactNode[] = []
   const r = a.reasons
-  if (r.ma) {
-    parts.push(<span key="ma"><span className="check" aria-hidden="true">✓</span>
-      MA: fast SMA moved {pct(r.ma.fast_move as number)}, {a.direction > 0 ? 'above' : 'below'} slow SMA</span>)
-  }
-  if (r.corr) {
-    parts.push(<span key="corr"><span className="check" aria-hidden="true">✓</span>
-      {a.residual !== null
-        ? <>Corr {a.corr?.toFixed(2)}: {pct(a.residual)} after removing {indexName}</>
-        : <>Corr {a.corr?.toFixed(2)} (low): stock-specific; {indexName} {pct(a.index_move)}</>}
-    </span>)
-  }
-  if (!parts.length) parts.push(<span key="none" className="muted">Filters disabled</span>)
-  return parts
+  const parts: string[] = []
+  if (r.corr) parts.push(a.residual !== null
+    ? `${pct(a.residual)} without ${indexName}'s share.`
+    : `Moves independently of ${indexName} (${pct(a.index_move)}).`)
+  if (r.ma) parts.push(`Trend agrees (${pct(r.ma.fast_move as number)}).`)
+  return parts.join(' ') || 'Filters were off.'
 }
 
-export default function Feed({ me, pushed, conn, embedded = false }: { me: Me; pushed: Alert[]; conn: Conn; embedded?: boolean }) {
+/** The price-moves list (its view tabs are passed in so all three views share one toolbar). */
+export default function Feed({ me, pushed, views }: { me: Me; pushed: Alert[]; views: React.ReactNode }) {
   const [filters, setFilters] = useState<Filters>(EMPTY)
-  const [qInput, setQInput] = useState('')
+  const [cleared, setCleared] = useState(0)          // remounts the search box, which owns its text
   const [items, setItems] = useState<Alert[]>([])
   const [more, setMore] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [baseline, setBaseline] = useState(0) // highest id known when the current filter was applied
-
-  // debounce search typing
-  useEffect(() => {
-    const t = setTimeout(() => setFilters((f) => ({ ...f, q: qInput.trim() })), 300)
-    return () => clearTimeout(t)
-  }, [qInput])
 
   useEffect(() => {
     let cancelled = false
@@ -70,6 +56,8 @@ export default function Feed({ me, pushed, conn, embedded = false }: { me: Me; p
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filters])
+
+  useEffect(() => moveShelf.put(items), [items])
 
   // alerts pushed after the list was loaded, matching the current filters, go on top
   const live = useMemo(() => pushed.filter((a) => a.id > baseline && matches(a, filters)), [pushed, filters, baseline])
@@ -88,66 +76,38 @@ export default function Feed({ me, pushed, conn, embedded = false }: { me: Me; p
   }
 
   const set = (patch: Partial<Filters>) => setFilters((f) => ({ ...f, ...patch }))
-  const active = filters.sector || filters.direction || filters.q
+  const active = filters.sector || filters.direction || filters.q || filters.symbol
   const tz = me.timezone
+  const rows: Row[] = shown.map((a) => ({
+    key: `p${a.id}`, t: a.ts, tone: a.direction > 0 ? 'pos' : 'neg', alerts: 1, strength: 0, node: (
+      <article className={`pm${fresh.has(a.id) ? ' fresh' : ''}`}>
+        <time className="num">{fmtTime(a.ts, tz)}</time>
+        <h3 className="who"><Link to={`/alerts/${a.id}`} className="stretched">{a.symbol}</Link> <span>{companyName(a.name, a.symbol)}</span></h3>
+        <span className="pm-move"><Move v={a.move} /> <span className="muted">in {Math.round((a.ts - a.ref_ts) / 60)} min</span></span>
+        <p className="pm-why">{why(a, me.index_name)}</p>
+        <span className="pm-news">{a.linked_news.length > 0 &&
+          <Link className="above" to={`/news/${a.linked_news[0].news_alert_id}`}>{Math.round(a.linked_news[0].minutes_after)} min after news</Link>}</span>
+      </article>
+    ),
+  }))
 
   return (
     <>
-      {!embedded && (
-        <div className="feed-head">
-          <h1>Price-move alerts</h1>
-          <span className="live-pill"><span className={`dot ${conn === 'open' ? 'good' : 'warn'}`} aria-hidden="true" />
-            {conn === 'open' ? 'Live' : 'Reconnecting…'}</span>
-        </div>
-      )}
-
-      <form className="filters" role="search" onSubmit={(e) => e.preventDefault()}>
-        <label className="sr-only" htmlFor="f-q">Search ticker, company or headline</label>
-        <input id="f-q" className="ctl grow" type="search" placeholder="Search ticker, company or headline" list="symbols"
-          value={qInput} onChange={(e) => setQInput(e.target.value)} />
-        <datalist id="symbols">{me.symbols.map((s) => <option key={s} value={s} />)}</datalist>
-        <label className="sr-only" htmlFor="f-sector">Sector</label>
-        <select id="f-sector" className="ctl" value={filters.sector} onChange={(e) => set({ sector: e.target.value })}>
-          <option value="">All sectors</option>
-          {me.sectors.map((s) => <option key={s}>{s}</option>)}
-        </select>
-        <div className="seg ctl-seg" role="group" aria-label="Direction">
-          {(['', 'up', 'down'] as const).map((d) => (
-            <button key={d} type="button" aria-pressed={filters.direction === d} onClick={() => set({ direction: d })}>
-              {d === '' ? 'Both' : d === 'up' ? '▲ Up' : '▼ Down'}
-            </button>
-          ))}
-        </div>
-        {active && <button type="button" className="ctl btn-ctl" onClick={() => { setFilters(EMPTY); setQInput('') }}>Clear</button>}
-      </form>
-
-      {error && <div className="empty error">{error}</div>}
-      {!error && !loading && shown.length === 0 && (
-        <div className="empty">{active ? 'No alerts match these filters.' : 'No alerts yet. New ones appear here as soon as they fire.'}</div>
-      )}
-      <ol className="feed" aria-live="polite" aria-busy={loading}>
-        {shown.map((a) => (
-          <li key={a.id}>
-            <article className={`alert-card${fresh.has(a.id) ? ' fresh' : ''}`}>
-              <div style={{ minWidth: 0 }}>
-                <div className="ticker"><Link to={`/alerts/${a.id}`} className="stretched">{a.symbol}</Link></div>
-                <div className="company">{a.name}{a.sector ? ` · ${a.sector}` : ''}</div>
-              </div>
-              <div>
-                <Direction d={a.direction} />
-                <div className="num" style={{ fontSize: 18, fontWeight: 650 }}>{pct(a.move)}</div>
-              </div>
-              <div className="why">{why(a, me.index_name)}</div>
-              <div className="when num">
-                {fmtTime(a.ts, tz)} {tzAbbr(tz)}
-                <div className="secondary">{fmtDate(a.ts, tz)}</div>
-                {a.linked_news.length > 0 && <div className="above"><Link to={`/news/${a.linked_news[0].news_alert_id}`}>↳ after news</Link></div>}
-              </div>
-            </article>
-          </li>
-        ))}
-      </ol>
-      {more && <div className="more"><button className="ctl btn-ctl" onClick={loadMore}>Load older alerts</button></div>}
+      <div className="toolbar">
+        {views}
+        <form className="filters" role="search" onSubmit={(e) => e.preventDefault()}>
+          <CompanySearch key={cleared} id="f-q" names={me.names} placeholder="Company or ticker" onChange={set} />
+          <Select id="f-sector" label="Sector" value={filters.sector} onChange={(sector) => set({ sector })}
+            options={[{ value: '', label: 'All sectors' }, ...me.sectors.map((s) => ({ value: s, label: s }))]} />
+          <Select id="f-dir" label="Direction" align="right" value={filters.direction} onChange={(v) => set({ direction: v as Filters['direction'] })}
+            options={[{ value: '', label: 'Up and down' }, { value: 'up', label: 'Up only' }, { value: 'down', label: 'Down only' }]} />
+          {active && <button type="button" className="text-btn" onClick={() => { setFilters(EMPTY); setCleared((n) => n + 1) }}>Clear</button>}
+        </form>
+      </div>
+      {error ? <p className="empty error">{error}</p>
+        : <div className="pm-list"><DayList rows={rows} tz={tz} empty={loading ? 'Loading…' : active ? 'No price moves match these filters.'
+          : 'No price moves yet. They appear here as soon as one passes the filters.'} /></div>}
+      {more && <div className="more"><button className="btn" onClick={loadMore}>Load older moves</button></div>}
     </>
   )
 }

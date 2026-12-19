@@ -1,7 +1,7 @@
 """WCAG contrast audit for QuantRadar's colour tokens (light + dark), read from web/src/index.css.
 
-Text pairs must reach 4.5:1 (AA, normal text). Card borders must reach 3:1 against the page
-(WCAG 1.4.11, non-text contrast). Card backgrounds vs page are reported for information.
+Text pairs must reach 4.5:1 (AA, normal text). Control outlines, chart lines and focus rings must reach
+3:1 against the page (WCAG 1.4.11, non-text contrast).
 Run: python3 web/scripts/contrast.py   (exit code 1 if anything fails)
 """
 import re
@@ -36,30 +36,19 @@ def ratio(a, b):
     return (la + 0.05) / (lb + 0.05)
 
 
-def mix(fg, bg, alpha):
-    """fg over bg at alpha (color-mix(in srgb, fg a%, transparent) painted on bg)."""
-    f, b = rgb(fg), rgb(bg)
-    return "#" + "".join(f"{round((alpha * x + (1 - alpha) * y) * 255):02x}" for x, y in zip(f, b))
-
-
 TEXT = [
     # (text token, background token, where)
-    *[(t, b, "body/secondary/muted text") for t in ("text-primary", "text-secondary", "text-muted")
-      for b in ("bg", "surface-1", "surface-2", "pos-bg", "neg-bg", "neu-bg")],
-    ("pos-ink", "bg", "Positive column heading"), ("neg-ink", "bg", "Negative column heading"),
-    ("pos-ink", "pos-bg", "Positive tab (phone)"), ("neg-ink", "neg-bg", "Negative tab / problem pill"),
-    ("link", "surface-1", "links"), ("link", "pos-bg", "links on cards"), ("link", "neg-bg", "links on cards"),
-    ("link", "neu-bg", "links on cards"), ("link", "surface-2", "links in popover"),
-    ("accent-ink", "accent-strong", "selected view button / primary button"), ("warn-text", "warn-bg", "warning pill"),
-    ("replay-ink", "replay-bg", "replay banner"), ("good-ink", "surface-1", "Up label on price cards"),
-    ("critical-ink", "surface-1", "Down label on price cards"), ("good-ink", "bg", "Up label (dashed cards)"),
-    ("critical-ink", "bg", "Down label (dashed cards)"),
+    *[(t, b, "body/secondary/muted text") for t in ("text-primary", "text-secondary", "text-muted") for b in ("bg", "surface-2", "card")],
+    *[(t, "fresh", "text on a newly arrived alert") for t in ("text-primary", "text-secondary", "text-muted", "link", "pos", "neg")],
+    ("pos", "bg", "Positive heading, up moves"), ("neg", "bg", "Negative heading, down moves"), ("neu", "bg", "Neutral heading"),
+    *[(t, "card", "on an alert card") for t in ("pos", "neg", "neu", "link")],
+    ("link", "bg", "links"), ("link", "surface-2", "links on hover fill"), ("error", "bg", "error messages"),
+    ("accent-ink", "accent-strong", "filled button"), ("series-1", "bg", "stock label on the chart"),
+    ("mast-ink", "mast", "masthead"), ("mast-soft", "mast", "masthead, unselected"), ("turmeric", "mast", "system warning"),
+    ("turmeric-ink", "turmeric", "replay strip, system problem, log in button"),
 ]
-FIXED = []
-TEXT += [("impact-up-ink", "impact-up-bg", "impact badge Up"), ("impact-down-ink", "impact-down-bg", "impact badge Down"),
-         ("impact-none-ink", "impact-none-bg", "impact badge Neutral")]
-# Card tone edges: the 4px left bar carries 3:1; the rest of the outline is a softer tint of it.
-BORDERS = [("pos-border", "bg"), ("neg-border", "bg"), ("neu-border", "bg"), ("border-strong", "bg")]
+# Non-text marks that carry meaning on their own: control outlines, chart lines, focus rings.
+BORDERS = [("border-strong", "bg"), ("series-1", "bg"), ("series-2", "bg"), ("alert-line", "bg"), ("focus", "bg")]
 
 fails = 0
 for mode, t in (("light", light), ("dark", dark)):
@@ -67,20 +56,11 @@ for mode, t in (("light", light), ("dark", dark)):
     rows = []
     for fg, bg, where in TEXT:
         rows.append((where, f"{fg} on {bg}", ratio(t[fg], t[bg]), 4.5))
-    for fg, bg, where in FIXED:
-        rows.append((where, f"white on {bg}", ratio(fg, t[bg]), 4.5))
-    for tone in ("pos-bg", "neg-bg", "neu-bg"):
-        badge = mix(t["accent"], t[tone], 0.12)
-        rows.append(("event badge on card", f"text-primary on accent@12% over {tone}", ratio(t["text-primary"], badge), 4.5))
-        chip = mix(t["surface-2"], t[tone], 0.80)
-        rows.append(("chip on card", f"text-secondary on chip over {tone}", ratio(t["text-secondary"], chip), 4.5))
     for b, page in BORDERS:
-        rows.append(("card border vs page", f"{b} vs {page}", ratio(t[b], t[page]), 3.0))
+        rows.append(("mark vs page", f"{b} vs {page}", ratio(t[b], t[page]), 3.0))
     for where, pair, r, need in rows:
         ok = r >= need
         fails += not ok
         print(f"  {'PASS' if ok else 'FAIL'} {r:5.2f}:1 (need {need}) {pair:44s} {where}")
-    for tone in ("pos-bg", "neg-bg", "neu-bg"):
-        print(f"  info  {ratio(t[tone], t['bg']):5.2f}:1 {tone} vs page background")
 print("FAILURES:", fails)
 sys.exit(1 if fails else 0)

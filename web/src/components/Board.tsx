@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react'
-import { boards, fmtDate, fmtTime, pct, tzAbbr, type ActionItem, type Me, type ResultCard } from '../api'
+import { boards, fmtDay, fmtTime, type ActionItem, type Me, type ResultCard } from '../api'
+import { companyName } from '../news'
+import { Move } from './Bits'
 import Gauge from './Gauge'
+import { Select } from './Pickers'
 
 const KIND_LABEL: Record<string, string> = {
   dividend: 'Dividend', bonus: 'Bonus issue', split: 'Stock split', buyback: 'Buyback', 'record date': 'Record date',
@@ -17,61 +20,92 @@ function fmtNum(v: number | null | undefined, digits = 2) {
   return v === null || v === undefined ? '—' : v.toLocaleString('en-IN', { maximumFractionDigits: digits })
 }
 
-function ResultCardView({ c, me }: { c: ResultCard; me: Me }) {
+/** The unclipped number behind the dial (the dial itself stops at its ends). */
+function measured(c: ResultCard): number | null {
+  if (c.gauge.value === null) return null
+  if (c.gauge.mode === 'expectations') return c.expectations?.eps_surprise_pct ?? c.expectations?.revenue_surprise_pct ?? c.gauge.value
+  const r = c.reaction
+  const v = r?.abn_close ?? r?.abn_1h ?? r?.abn_15m
+  return v === null || v === undefined ? c.gauge.value : v * 100
+}
+
+function Sources({ c }: { c: ResultCard }) {
+  return <>{c.sources.filter((s) => s.url).map((s, i) => (
+    <a key={i} href={s.url ?? undefined} target="_blank" rel="noopener noreferrer nofollow">{s.source === 'nse' ? 'NSE filing' : 'BusinessLine'}</a>
+  ))}</>
+}
+
+function Figures({ c }: { c: ResultCard }) {
+  const e = c.expectations, f = c.figures
+  if (e) return (
+    <table className="data mini">
+      <thead><tr><th></th><th>Expected</th><th>Actual</th><th>Surprise</th></tr></thead>
+      <tbody className="num">
+        {(e.eps_estimate != null || e.eps_actual != null) &&
+          <tr><td>EPS (₹)</td><td>{fmtNum(e.eps_estimate)}</td><td>{fmtNum(e.eps_actual)}</td><td>{fmtPctPlain(e.eps_surprise_pct)}</td></tr>}
+        {(e.revenue_estimate != null || e.revenue_actual != null) &&
+          <tr><td>Revenue</td><td>{fmtNum(e.revenue_estimate, 0)}</td><td>{fmtNum(e.revenue_actual, 0)}</td><td>{fmtPctPlain(e.revenue_surprise_pct)}</td></tr>}
+      </tbody>
+    </table>
+  )
+  if (f) return (
+    <table className="data mini">
+      <thead><tr><th>{f.period ?? 'This quarter'}</th><th>Actual</th><th>On last year</th></tr></thead>
+      <tbody className="num">
+        {(f.revenue_cr != null || f.revenue_yoy_pct != null) && <tr><td>Revenue</td><td>{fmtCr(f.revenue_cr)}</td><td>{fmtPctPlain(f.revenue_yoy_pct)}</td></tr>}
+        {(f.profit_cr != null || f.profit_yoy_pct != null) && <tr><td>Net profit</td><td>{fmtCr(f.profit_cr)}</td><td>{fmtPctPlain(f.profit_yoy_pct)}</td></tr>}
+        {(f.eps != null || f.eps_yoy_pct != null) && <tr><td>EPS</td><td>{f.eps != null ? `₹${fmtNum(f.eps)}` : '—'}</td><td>{fmtPctPlain(f.eps_yoy_pct)}</td></tr>}
+      </tbody>
+    </table>
+  )
+  return null
+}
+
+function ResultView({ c, me }: { c: ResultCard; me: Me }) {
   const tz = me.timezone
   const rx = c.reaction
-  const gaugeCaption = c.gauge.mode === 'expectations' ? 'Earnings surprise vs expectations' : 'Stock reaction vs NIFTY 50 (not an earnings verdict)'
+  const raw = measured(c)
+  const v = raw !== null && Math.abs(raw) < 0.05 ? 0 : raw
+  const caption = c.gauge.mode === 'expectations'
+    ? `${(c.verdict ?? 'surprise').replace(/^./, (x) => x.toUpperCase())}, against estimates` : `Stock against ${me.index_name}`
   return (
-    <article className="result-card">
-      <header>
-        <div>
-          <h3>{c.name || c.ticker} <span className="ticker-tag">{c.ticker}</span></h3>
-          <div className="muted" style={{ fontSize: 13 }}>{c.sector} · {fmtDate(c.first_alert_at, tz)} {fmtTime(c.first_alert_at, tz)} {tzAbbr(tz)}</div>
-        </div>
-      </header>
-      <div className="result-body">
-        <Gauge value={c.gauge.value} min={c.gauge.min} max={c.gauge.max} label={c.verdict ?? c.gauge.label} caption={gaugeCaption} />
-        <div className="result-text">
-          <p className="briefing">{c.briefing}</p>
-          <p className="basis"><span className="basis-tag">Basis</span> {c.basis_label}</p>
-          {c.expectations ? (
-            <table className="data mini">
-              <thead><tr><th></th><th>Expected</th><th>Actual</th><th>Surprise</th></tr></thead>
-              <tbody className="num">
-                {(c.expectations.eps_estimate != null || c.expectations.eps_actual != null) &&
-                  <tr><td>EPS (₹)</td><td>{fmtNum(c.expectations.eps_estimate)}</td><td>{fmtNum(c.expectations.eps_actual)}</td><td>{fmtPctPlain(c.expectations.eps_surprise_pct)}</td></tr>}
-                {(c.expectations.revenue_estimate != null || c.expectations.revenue_actual != null) &&
-                  <tr><td>Revenue</td><td>{fmtNum(c.expectations.revenue_estimate, 0)}</td><td>{fmtNum(c.expectations.revenue_actual, 0)}</td><td>{fmtPctPlain(c.expectations.revenue_surprise_pct)}</td></tr>}
-              </tbody>
-            </table>
-          ) : c.figures ? (
-            <table className="data mini">
-              <thead><tr><th>{c.figures.period ?? 'This quarter'}</th><th>Actual</th><th>vs same quarter last year</th></tr></thead>
-              <tbody className="num">
-                {c.figures.revenue_cr != null || c.figures.revenue_yoy_pct != null ? <tr><td>Revenue</td><td>{fmtCr(c.figures.revenue_cr)}</td><td>{fmtPctPlain(c.figures.revenue_yoy_pct)}</td></tr> : null}
-                {c.figures.profit_cr != null || c.figures.profit_yoy_pct != null ? <tr><td>Net profit</td><td>{fmtCr(c.figures.profit_cr)}</td><td>{fmtPctPlain(c.figures.profit_yoy_pct)}</td></tr> : null}
-                {c.figures.eps != null || c.figures.eps_yoy_pct != null ? <tr><td>EPS</td><td>{c.figures.eps != null ? `₹${fmtNum(c.figures.eps)}` : '—'}</td><td>{fmtPctPlain(c.figures.eps_yoy_pct)}</td></tr> : null}
-              </tbody>
-            </table>
-          ) : null}
-          <div className="reaction">
-            <span className="basis-tag">Reaction vs {me.index_name}</span>
-            {rx ? (
-              <span className="num">
-                +15 min <strong>{pct(rx.abn_15m)}</strong> · +1 h <strong>{pct(rx.abn_1h)}</strong> · close <strong>{pct(rx.abn_close)}</strong>
-                <span className="muted"> {rx.provisional ? '(so far, live)' : '(final)'}{rx.t0_rule === 'next open' ? ' · from next open' : ''}</span>
-              </span>
-            ) : <span className="muted">not available</span>}
-          </div>
-          <div className="sources">
-            {c.sources.map((s, i) => (
-              <a key={i} href={s.url} target="_blank" rel="noopener noreferrer nofollow">
-                {s.source === 'nse' ? 'NSE filing' : 'BusinessLine'} ↗</a>
-            ))}
-          </div>
-        </div>
+    <article className={`result-item${v === null ? ' no-dial' : ''}`}>
+      {v !== null && <Gauge value={v} min={c.gauge.min} max={c.gauge.max} display={v === 0 ? '0.0%' : fmtPctPlain(v)} label={caption} />}
+      <div>
+        <h3 className="who"><strong>{c.ticker}</strong> <span>{companyName(c.name, c.ticker)}</span></h3>
+        {c.sources.some((s) => s.source !== 'nse') && <p className="title">{c.briefing}</p>}
+        <Figures c={c} />
+        {rx && v !== null && (
+          <p className="result steps">{([['15 min', rx.abn_15m], ['1 hour', rx.abn_1h], ['Close', rx.abn_close]] as const)
+            .filter(([, x]) => x !== null).map(([k, x]) => <span key={k}><span className="muted">{k}</span> <Move v={x} /></span>)}
+            {(rx.provisional || rx.t0_rule === 'next open') && <span className="muted">{[rx.t0_rule === 'next open' && 'from the next open',
+              rx.provisional && 'so far'].filter(Boolean).join(', ')}</span>}</p>
+        )}
+        <p className="prov">{fmtDay(c.first_alert_at, tz)}, {fmtTime(c.first_alert_at, tz)}. <Sources c={c} /></p>
       </div>
     </article>
+  )
+}
+
+function Actions({ items, tz, title }: { items: ActionItem[]; tz: string; title: string }) {
+  if (!items.length) return null
+  const on = (d: string) => fmtDay(new Date(d + 'T12:00:00+05:30').getTime() / 1000, tz)
+  return (
+    <div className="table-scroll"><h3>{title}</h3><table className="data">
+      <thead><tr><th>Date</th><th>Company</th><th>Action</th><th>Filed</th></tr></thead>
+      <tbody>
+        {items.map((a, i) => (
+          <tr key={i}>
+            <td className="num">{a.action_date ? on(a.action_date) : <span className="muted">Not stated</span>}</td>
+            <td className="who"><strong>{a.ticker}</strong> <span>{companyName(a.name, a.ticker)}</span></td>
+            <td>{KIND_LABEL[a.kind] ?? a.kind}</td>
+            <td className="num">{a.url
+              ? <a href={a.url} target="_blank" rel="noopener noreferrer nofollow">{fmtDay(a.filed_at, tz)}, {fmtTime(a.filed_at, tz)}</a>
+              : <>{fmtDay(a.filed_at, tz)}, {fmtTime(a.filed_at, tz)}</>}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table></div>
   )
 }
 
@@ -85,53 +119,50 @@ export default function Board({ me }: { me: Me }) {
     boards.actions(30).then((r) => setActions(r.items)).catch((e) => setError(String(e)))
   }, [days])
   const tz = me.timezone
-  const sortedActions = actions ? [...actions].sort((a, b) =>
-    Number(b.upcoming) - Number(a.upcoming) || (a.upcoming ? (a.action_date ?? '').localeCompare(b.action_date ?? '')
-      : b.filed_at - a.filed_at)) : null
+  // a company gets a full entry once there is something to show for it; the rest wait in a short list
+  const ready = results?.items.filter((c) => c.gauge.value !== null || c.figures || c.expectations) ?? []
+  const waiting = results?.items.filter((c) => !ready.includes(c)) ?? []
+  const upcoming = (actions ?? []).filter((a) => a.upcoming).sort((a, b) => (a.action_date ?? '').localeCompare(b.action_date ?? ''))
+  const past = (actions ?? []).filter((a) => !a.upcoming).sort((a, b) => b.filed_at - a.filed_at)
 
   return (
     <>
-      <div className="feed-head">
+      <div className="page-head">
         <h1>Company results</h1>
-        <span className="spacer" />
-        <label className="muted" htmlFor="b-days" style={{ fontSize: 13 }}>Show last</label>
-        <select id="b-days" value={days} onChange={(e) => setDays(Number(e.target.value))}>
-          <option value={1}>1 day</option><option value={7}>7 days</option><option value={30}>30 days</option>
-        </select>
+        <Select id="b-days" label="Period" align="right" base="7" value={String(days)} onChange={(v) => setDays(Number(v))}
+          options={[{ value: '1', label: 'Last day' }, { value: '7', label: 'Last 7 days' }, { value: '30', label: 'Last 30 days' }]} />
       </div>
-      {error && <div className="empty error">{error}</div>}
+      {error && <p className="empty error">{error}</p>}
       {results && !results.expectations_configured && (
-        <p className="notice">
-          <strong>No analyst expectations.</strong> Consensus estimates are usually paid data. A free source with
-          personal-use terms (Finnhub) is supported but not configured. Until it is, cards show actual vs the same quarter
-          last year when a BusinessLine headline states the figures, and otherwise only the stock's reaction. Each card
-          says which.
-        </p>
+        <p className="page-note">Analyst estimates aren't connected (a Finnhub key would add them). Until then, figures are compared with the same
+          quarter last year when BusinessLine states them, and the dial shows how the stock moved against {me.index_name}, which isn't a verdict on the results.</p>
       )}
-      <section aria-labelledby="earn">
-        <h2 id="earn" className="section-title">Earnings results <span className="count">{results?.items.length ?? '…'}</span></h2>
-        {results && results.items.length === 0 && <div className="empty">No companies reported results in this period.</div>}
-        <div className="result-grid">
-          {results?.items.map((c) => <ResultCardView key={`${c.ticker}-${c.date}`} c={c} me={me} />)}
-        </div>
-      </section>
-      <section aria-labelledby="acts" style={{ marginTop: 28 }}>
-        <h2 id="acts" className="section-title">Corporate actions <span className="count">{actions?.length ?? '…'}</span></h2>
-        <p className="muted" style={{ marginTop: -6 }}>Dividends, bonus issues, splits, buybacks and record dates from NSE filings
-          (last 30 days), classified by rules. Dates are shown only when the filing states one.</p>
-        {sortedActions && sortedActions.length === 0 && <div className="empty">No corporate actions filed in the last 30 days.</div>}
-        {sortedActions && sortedActions.length > 0 && (
-          <div className="actions-list">
-            {sortedActions.map((a, i) => (
-              <a key={i} className={`action-row${a.upcoming ? ' upcoming' : ''}`} href={a.url} target="_blank" rel="noopener noreferrer nofollow">
-                <span className="action-kind">{KIND_LABEL[a.kind] ?? a.kind}</span>
-                <span className="action-co"><strong>{a.name || a.ticker}</strong> <span className="ticker-tag">{a.ticker}</span></span>
-                <span className="action-date num">{a.action_date ? `${a.upcoming ? 'Upcoming · ' : ''}${fmtDate(new Date(a.action_date + 'T12:00:00+05:30').getTime() / 1000, tz)}` : 'date not stated'}</span>
-                <span className="muted num action-filed">filed {fmtDate(a.filed_at, tz)} {fmtTime(a.filed_at, tz)}</span>
-              </a>
-            ))}
-          </div>
+      <section aria-label="Results">
+        {!results && !error && <p className="muted">Loading…</p>}
+        {results && results.items.length === 0 && <p className="empty">No companies reported results in this period.</p>}
+        <div className="result-grid">{ready.map((c) => <ResultView key={`${c.ticker}-${c.date}`} c={c} me={me} />)}</div>
+        {waiting.length > 0 && (
+          <>
+            <h2>Filed, price reaction still to come</h2>
+            <ul className="waiting">
+              {waiting.map((c) => (
+                <li key={`${c.ticker}-${c.date}`}>
+                  <span className="who"><strong>{c.ticker}</strong> <span>{companyName(c.name, c.ticker)}</span></span>
+                  <span className="prov num">{fmtDay(c.first_alert_at, tz)}, {fmtTime(c.first_alert_at, tz)} <Sources c={c} /></span>
+                </li>
+              ))}
+            </ul>
+          </>
         )}
+      </section>
+      <section aria-labelledby="acts">
+        <h2 id="acts">Dividends, splits and buybacks</h2>
+        <p className="page-note">From NSE filings in the last 30 days, matched by rules. A date appears only when the filing states one.</p>
+        {actions && actions.length === 0 && <p className="empty">No corporate actions filed in the last 30 days.</p>}
+        <div className="action-grid">
+          <Actions items={upcoming} tz={tz} title="Coming up" />
+          <Actions items={past} tz={tz} title="Passed or no date given" />
+        </div>
       </section>
     </>
   )

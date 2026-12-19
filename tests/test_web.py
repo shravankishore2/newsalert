@@ -60,7 +60,7 @@ def login(client, pw=PW):
 
 # --- password check ---------------------------------------------------------------
 
-PROTECTED = ["/api/me", "/api/alerts", "/api/alerts/1", "/api/status", "/api/results", "/api/stream"]
+PROTECTED = ["/api/me", "/api/alerts", "/api/alerts/1", "/api/status", "/api/results", "/api/performance", "/api/stream"]
 
 
 @pytest.mark.parametrize("path", PROTECTED)
@@ -173,6 +173,47 @@ def test_status_and_results(env):
     us = sections["us"]["false_alert_rows"]
     assert [(r["variant"], r["false"], r["n"], r["rate"]) for r in us] == [
         ("Without filters", 761, 2715, 28.0), ("With MA + correlation filters", 637, 2402, 26.5)]
+
+
+    assert sections["nse"]["blocked"] == {"false": 446, "n": 1365, "ci_low": 30.2, "ci_high": 35.2}
+    assert sections["nse"]["trading_days"] == 63 and sections["news"]["blocked"] is None
+
+
+def test_performance_counts_calls_from_the_database(env):
+    client, store, _ = env
+    login(client)
+    empty = client.get("/api/performance").json()["news"]
+    assert empty["overall"]["n"] == 0 and empty["latest"] == [] and empty["speed"] == []
+
+    def call(nid, event, direction, close, m15=None, mode="demo", strength="low", evaluated=True, ticker="ALPHA", day=0):
+        store.conn.execute("INSERT INTO news_alerts (id, item_id, mode, created_at, published_at, source, event_type, url, classifier) "
+                           "VALUES (?,?,?,?,?,'nse',?,'https://example.test','rules')", (nid, nid, mode, T0 + nid + day * 86400, T0 + nid + day * 86400 - 60 * nid, event))
+        store.conn.execute("INSERT INTO news_alert_stocks (news_alert_id, ticker, relation, direction, strength, abn_15m, abn_close, "
+                           "evaluated_at) VALUES (?,?,'direct',?,?,?,?,?)", (nid, ticker, direction, strength, m15, close, T0 if evaluated else None))
+    call(1, "results", "up", 0.02, m15=-0.01)                  # right at the close, wrong after 15 minutes
+    call(2, "results", "up", -0.01, ticker="BETA")             # wrong
+    call(3, "rating change", "down", -0.03, strength="high")   # right
+    call(4, "results", "up", 0.0, ticker="GAMMA")              # a tie: not counted
+    call(5, "results", None, 0.05)                             # no call was made
+    call(6, "results", "up", None, evaluated=False)            # its session hasn't closed
+    call(8, "order/contract win", "up", 0.02, m15=-0.01)       # call 1's story again, the same day: one call, not two
+    call(7, "results", "up", 0.05, mode="live")                # another dataset
+    store.conn.commit()
+
+    p = client.get("/api/performance").json()["news"]
+    assert (p["overall"]["right"], p["overall"]["n"], p["waiting"], p["days"]) == (2, 3, 1, 1)
+    assert p["repeats"] == 1
+    assert 0 < p["overall"]["ci_low"] < 2 / 3 < p["overall"]["ci_high"] < 1
+    assert [(g["key"], g["right"], g["n"]) for g in p["by_time"]] == [("15m", 0, 1), ("1h", 0, 0), ("close", 2, 3)]
+    assert [(g["key"], g["right"], g["n"]) for g in p["by_event"]] == [("results", 1, 2), ("rating change", 1, 1)]
+    assert [(g["key"], g["n"]) for g in p["by_strength"]] == [("low", 2), ("high", 1)]
+    assert [(x["id"], x["right"]) for x in p["latest"]] == [(3, True), (2, False), (1, True)]
+    assert p["latest"][0]["name"] == "Alpha Industries Ltd."
+    call(9, "results", "up", 0.02, day=1)                      # the same call on another day does count
+    store.conn.commit()
+    p2 = client.get("/api/performance").json()["news"]
+    assert (p2["overall"]["right"], p2["overall"]["n"], p2["days"], p2["repeats"]) == (3, 4, 2, 1)
+    assert p["speed"][0]["n"] == 7 and p["speed"][0]["half_s"] <= p["speed"][0]["most_s"]
 
 
 def test_parse_results_handles_missing_sections():

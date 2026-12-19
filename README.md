@@ -73,14 +73,14 @@ but they are too few to move the overall rate much. A false alert is one where t
 gives back more than half the move within 30 minutes. The settings came from the US build
 and weren't retuned for NSE.
 
-**News calls (live, 2026-09-28 to 2026-10-06, event study of 2026-10-06).** 396 news
-alerts. Across all directional calls, the +15 min hit rate was **55.2% (CI 48.0–62.3%,
-n = 181, p = 0.18 vs 50%)**. At +1 h it was 49.4%, and to the close 43.2%. So far that is
-not distinguishable from a coin flip. Calls on the company the news is about did better
-at +15 min (60.5%, CI 52.5–68.1%, n = 147, p = 0.013). Second-order calls (peers,
-suppliers) did worse (32.4%, n = 34). These are the first eight days, one of many cuts,
-and not corrected for multiple comparisons. Treat them as a hypothesis, not a result.
-Most per-event-type groups are still under 30 calls and marked too few.
+**News calls (live, 2026-09-28 to 2026-12-18, counted 2026-12-19).** 5,053 news alerts
+over 51 trading days gave 1,523 up/down calls, counting a stock once per direction and day.
+They are no better than a coin flip: 50.7% right after 15 minutes (CI 48.2–53.3%, n = 1,496),
+49.2% after an hour and 47.2% by the close (CI 44.7–49.7%, n = 1,518). An early lead for calls
+on the company the news is about (60.5% after 15 minutes over the first eight days) didn't
+last. High-impact calls were right 60% of the time after 15 minutes on alerts outside the
+first sample (CI 48–71%, n = 67), too few to rely on. What the impact mark does show is size:
+45% of high-impact stocks had moved over 2% against NIFTY 50 by the close, against 24% of the rest.
 
 ## Sources, licensing, and why news text isn't public
 
@@ -159,75 +159,90 @@ Three tabs: **Alerts**, **Results**, **Model performance**.
 
 **Alerts: the news feed, in columns.**
 
-- **Positive** (green) and **Negative** (red) sit side by side, with a slimmer,
-  collapsible **Neutral / watch** column for alerts with no direction. Each column shows
-  its count, and cards have a tinted background and border, readable in dark mode too.
-  The feed uses the full screen width. On phones the columns become tabs (Positive ·
-  Negative · Neutral, with counts).
+- **Positive** (▲ green) and **Negative** (▼ red) sit side by side, with a slimmer
+  **Neutral** column for alerts with no direction. Each shows its count and folds into a
+  thin rail, remembered per browser. Below 940 px the columns become tabs.
 - **Column placement:** an alert goes into a column by the direction of its **headline
   company**, meaning the first "direct" stock, or the first stock if there's none.
-- **Every card has the same anatomy:** the event badge and the impact badge (▲ Up /
-  ▼ Down / • Neutral, plus strength) side by side at the top, then the company as
-  "Full name · TICKER", the headline, and a summary clamped to two lines (click "Show
-  more" to expand). The summary is the BusinessLine feed summary, or else Gemini's
-  reason. NSE filings show a label only when it adds information beyond the badge,
-  e.g. "Bonus issue".
-- **A small footer holds the metadata:** time, source, "alerted X after publication",
-  and "rule-based" (NSE) or "N% confidence" (Gemini), plus any linked price moves.
+- **One bordered card per alert, always in the same order:** ticker, company and time;
+  what happened (the BusinessLine headline, or the kind of NSE filing); a summary clamped
+  to two lines (the feed summary, or else Gemini's reason); the move against NIFTY 50 once
+  it's known; up to three other affected stocks; then expected impact and source. How fast
+  it was caught, how sure Gemini was and the full reasoning are on the detail page. Neutral
+  cards are shorter.
+- **Sorted by day.** Cards sit under Today, Yesterday or the date, newest first, or
+  strongest call first within each day. A column shows 12, then a "Show N more" button.
+- **Expected impact** is one mark: the shape gives the direction, the number filled (1 to
+  3) the strength, with the word beside it.
 - **Duplicates are threaded.** Alerts for the same headline company and event type
-  within 60 minutes become one card (newest on top) with "N updates · show all".
-- **Chips appear only for the other affected stocks** (competitors, suppliers,
-  customers, sector peers), never repeating the headline company.
+  within 60 minutes become one entry (newest on top) with "Show N earlier updates".
+- **Opening an alert** grows the card you clicked into its article, and going back (the link,
+  or the browser's Back) shrinks it into the same card, with your scroll, filters and "Show
+  more" as you left them. It uses the browser's View Transitions (`web/src/grow.ts`, timing
+  in `index.css`); where those are missing, or the device asks for less motion, the page just
+  changes. The article opens with what the list already knows and fills in if the server is slow.
 - **Navigation** goes through the app's hash router: the headline covers the whole
-  card as one link, while buttons inside the card stay clickable.
-- **Layers:** **News**, **News + price moves** (price moves drop into the matching
-  column as smaller cards) or **Price moves** only (the filterable price-alert feed).
-  The switch is labelled **View**, and the page title follows it. Filters sit in one
-  row of equal-height controls that wraps on phones: a single search (ticker, company
-  or headline), sector, event type (and direction on the price view). The view and the
-  Neutral column's collapsed state are remembered.
+  card as one link, while links and buttons inside it stay clickable.
+- **Views:** **News**, **Price moves** (the filterable price-alert list) or **Both** (price
+  moves drop into the matching column). The search suggests companies as you type: picking
+  one shows only that company, typing alone searches tickers, names and headlines. Beside
+  it are sector, event type (direction for price moves) and sort. The menus are the app's
+  own and work from the keyboard (arrows, Home/End, type to jump, Enter, Escape). The view
+  is remembered too.
+- **Look:** Anek Latin (Ek Type, OFL), self-hosted through `@fontsource-variable/anek-latin`,
+  with its condensed width for tickers and times. Ink blue carries the interface, green and
+  red only mean direction and always come with a triangle or a sign, and turmeric only means
+  "look here" (a new alert, a warning, the moment of the alert). The only motion is a new
+  alert's highlight and things growing out of what was pressed: articles, menus, columns, the
+  dark theme (a circle from its button), and the underline that slides between tabs.
 - **Theme:** the dashboard opens in a white light theme whatever the device prefers; the
-  header's Light/Dark button switches it and each browser remembers its choice. Cards
-  use a soft shadow and a 4px coloured left edge rather than a heavy outline, impact
-  badges are tinted pills, and hover/expand states ease in (off under reduced motion).
+  header's Light/Dark button switches it and each browser remembers its choice.
 - **Contrast** is computed, not eyeballed: `web/scripts/contrast.py` checks every text
-  pair at WCAG AA 4.5:1 and the cards' coloured edges against the page at 3:1 in both themes, and
-  `tests/test_contrast.py` fails the suite if any pair drops below.
-- **News detail** and **price-alert detail** pages are unchanged: classification and
+  pair at WCAG AA 4.5:1, and control outlines, chart lines and focus rings at 3:1, in both
+  themes. `tests/test_contrast.py` fails the suite if any pair drops below.
+- **News detail** and **price-alert detail** pages hold the call and its
   reasons, the event study once the session closes, linked moves, a chart vs NIFTY 50,
   and headline, source and link only.
 
 **Results: a company events board.**
 
-- **Earnings results.** One card per company that reported (merging its BusinessLine
+- **Earnings results.** One entry per company that reported (merging its BusinessLine
   headline and NSE filing), with:
   - A short briefing.
-  - A speedometer gauge from strong miss to strong beat.
+  - A dial from loss to gain. Companies with no figures and no price reaction yet wait
+    in a short list without one.
   - The stock's reaction vs NIFTY 50 at +15 min, +1 h and close. During the session
     these are computed live and marked "so far"; after the event study runs they're
     final.
-  - A **Basis** line on every card saying exactly what the gauge shows:
+  - A caption under every dial saying exactly what it shows:
     1. **Expected vs actual:** EPS and revenue estimates from Finnhub's free earnings
-       calendar, with the surprise % and a verdict. Only when `FINNHUB_API_KEY` is set
+       calendar, with the surprise % and a verdict ("Beat, against estimates"). Only when `FINNHUB_API_KEY` is set
        (see *Earnings data* below).
     2. **Actual vs same quarter last year:** profit, revenue and EPS as **stated in the
        BusinessLine headline or summary**, extracted by Gemini only when written there
-       (growth figures not found in the text are dropped). The gauge then shows the
+       (growth figures not found in the text are dropped). The dial then shows the
        stock reaction and says so.
-    3. **Stock reaction only:** when neither is available. The gauge is labelled
-       "Stock reaction vs NIFTY 50 (not an earnings verdict)".
-  - **Expectations are never invented.** When none are configured, a notice at the top
-    explains why.
+    3. **Stock reaction only:** when neither is available. The dial is labelled
+       "Stock against NIFTY 50", and the note at the top says that isn't a verdict.
+  - **Expectations are never invented.** When none are configured, a note at the top
+    says so.
 - **Corporate actions.** Dividends, bonus issues, splits, buybacks and record dates from
   NSE filings (last 30 days), classified by rules, with upcoming dates first. A date is
   shown only when the filing states one; only that date is stored, not NSE's text. Debt
   housekeeping (commercial paper, NCD interest) is excluded.
 
-**Model performance.** The previous Results page, unchanged: the news event study and
-the price-alert replay results (false-alert rates, CIs) from `docs/RESULTS.md`.
+**Model performance.** Answers in plain words, with the tables folded away underneath:
+- **News calls:** how many were right by the close, against a coin flip, with the range the
+  true rate probably lies in; then by kind of news, by how long you wait and by the impact
+  given, and the latest scored calls one by one. Counted live from the database
+  (`/api/performance`), with the event study's rules. Groups under 10 calls are greyed out,
+  and there's no verdict before 10 trading days.
+- **Price alerts:** how often a move held for 30 minutes, for what was sent and what the
+  filters blocked, from the replays in `docs/RESULTS.md`.
+- **Speed:** typical and 95th-percentile time from publication to alert, per source.
 
-**Status bar.** Market open/closed is shown prominently. Everything else sits behind
-one pill ("System OK", or "System: N warnings/problems"), which opens a popover with:
+**Header.** Navigation, market open/closed and one status button ("Live, all OK", or
+"Live, N warnings/problems"), which opens:
 - The last price cycle.
 - The Dhan token state.
 - The news service: last poll, feeds, alerts, pending items, Gemini's usage.
@@ -249,7 +264,7 @@ So QuantRadar supports Finnhub **optionally**:
   service. When a results alert fires, the service looks up that company
   (`SYMBOL.NS`) in the earnings calendar, rate-limited to 30/min (the free tier allows
   60).
-- **Without a key:** cards fall back to stated year-on-year figures, then to the
+- **Without a key:** results fall back to stated year-on-year figures, then to the
   reaction, as described above.
 - **Don't share the dashboard password** if expectations are on: Finnhub's terms
   forbid sharing derived results.
@@ -424,6 +439,12 @@ npm --prefix web run lint
    - **Horizons:** +15 min, +1 h and the close, using the live 60-second LTP samples.
    - **Scoring:** hit rates by event type and by relation (direct vs second-order),
      against a random-direction baseline of 50% (exact binomial test, Wilson 95% CI).
+   - **Repeats:** a stock counts once per direction and trading day (the first call), so
+     several articles on one story are one call.
+   - **Tried and dropped (19 Dec 2026):** a second opinion on each headline from VADER, a
+     word-scoring library. Calls it agreed with looked 79% right after 15 minutes in a sample
+     of 38, then 51% (150 of 296) on alerts outside that sample, the same as the rest (50%).
+     FinBERT mostly picks Gemini's side, so it isn't a way out either.
    - **Latency:** publication to alert.
    - **Small samples:** groups under 30 are marked too few.
 
@@ -549,7 +570,7 @@ config.yaml / .env / tickers.csv
 | `newsalert/market.py` | NSE calendar: IST session, weekends, trading holidays |
 | `newsalert/clients.py` | Dhan (LTP, intraday) and an RSS reader for the smoke test. All take an injected `httpx.AsyncClient` |
 | `newsalert/news/` | News-first pipeline: `ingest.py` (feeds, storage, alerts), `rules.py` (NSE rule classifier, corporate actions), `gemini.py` (BusinessLine classifier, stated results figures, quota), `expectations.py` (optional Finnhub earnings expectations), `models.py` (Pydantic schemas), `evaluate.py` (event study, RESULTS section) |
-| `newsalert/web/board.py` | Results board (earnings cards, gauge basis) and corporate-actions board |
+| `newsalert/web/board.py` | Results board (earnings entries, dial basis) and corporate-actions board |
 | `newsalert/history.py` | Dhan 1-minute history download with ≤90-day windows and a timestamp sanity check |
 | `newsalert/replay.py` | Replay, false-alert classification, latency percentiles, per-market RESULTS sections |
 | `newsalert/universe.py` | Nifty 500 CSV + Dhan scrip master → `tickers.csv` |

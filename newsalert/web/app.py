@@ -8,23 +8,52 @@ rows with a higher id every `push_poll_s` and sends them to connected browsers.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import hashlib
+import ipaddress
 import json
 import re
 import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Annotated, Awaitable, Callable
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from pydantic import Field
 
+from ..clients import safe_url
 from . import guest as gv
 from .auth import COOKIE, PasswordCheck, SessionSigner
+from .performance import performance
 
 ALERT_COLS = ("id, mode, symbol, ts, direction, move, ref_ts, ref_price, price, index_move, corr, beta, "
               "fast_sma, slow_sma, fast_move, residual, latency_ms, news")
+
+
+RowId = Annotated[int, Field(ge=0, le=2**63 - 1)]      # what SQLite can hold; anything else is a 422
+MAX_LOGIN_BYTES = 4096
+
+
+def _client(request: Request) -> str:
+    """Who to rate-limit: the client address, or its /64 for IPv6 (one user owns a whole /64)."""
+    host = request.client.host if request.client else "?"     # uvicorn trusts Caddy's X-Forwarded-For
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    return str(ipaddress.ip_network((ip, 64), strict=False)) if ip.version == 6 else host
+
+
+def _csp(index: Path | None) -> str:
+    """Content-Security-Policy allowing only our own files plus index.html's inline scripts, by hash."""
+    html = index.read_text() if index and index.exists() else ""
+    hashes = "".join(f" 'sha256-{base64.b64encode(hashlib.sha256(s.encode()).digest()).decode()}'"
+                     for s in re.findall(r"<script>(.*?)</script>", html, re.S))
+    return (f"default-src 'self'; script-src 'self'{hashes}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+            "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 
 
 @dataclass
@@ -112,7 +141,8 @@ def _alert_json(row: sqlite3.Row, info: SiteInfo, linked: dict[int, list] | None
     news = json.loads(r.pop("news") or "[]")
     t = info.tickers.get(r["symbol"], {})
     r.update(name=t.get("name", ""), sector=t.get("sector", ""),
-             news=[{k: n.get(k) for k in ("headline", "source", "url", "published")} for n in news],
+             news=[{k: n.get(k) for k in ("headline", "source", "published")} | {"url": safe_url(n.get("url"))}
+                   for n in news],
              reasons=_explain(r, info.params))
     return r
 
@@ -152,6 +182,7 @@ def _news_json(conn: sqlite3.Connection, rows: list[sqlite3.Row], info: SiteInfo
     out = []
     for r in rows:
         d = dict(r)
+        d["url"] = safe_url(d["url"])
         d["summary"] = summaries.get(d["item_id"])
         d["stocks"] = stocks.get(d["id"], [])
         d["linked_price_alerts"] = links.get(d["id"], [])
@@ -177,8 +208,13 @@ def parse_results(text: str) -> list[dict]:
                          "false": int(r.group(4)), "n": int(r.group(5)), "rate": float(r.group(6)),
                          "ci_low": float(r.group(7)), "ci_high": float(r.group(8))})
         dr = re.search(r"^- Date range: (.+)$", body, re.M)
+        td = re.search(r"^- (\d+) trading days", body, re.M)
+        rej = re.search(r"^- Rejected by the filters: (\d+)/(\d+) = [\d.]+% \(95% CI ([\d.]+)%–([\d.]+)%\)$", body, re.M)
         out.append({"key": key, "title": title.group(1) if title else key, "markdown": body,
                     "false_alert_rows": rows, "date_range": dr.group(1) if dr else None,
+                    "trading_days": int(td.group(1)) if td else None,
+                    "blocked": {"false": int(rej.group(1)), "n": int(rej.group(2)), "ci_low": float(rej.group(3)),
+                                "ci_high": float(rej.group(4))} if rej else None,
                     "has_numbers": bool(rows)})
     return out
 
@@ -207,6 +243,7 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
                   lifespan=lifespan)
     signer = SessionSigner(secret, ttl_s=session_hours * 3600, clock=clock)
     checker = PasswordCheck(password, clock=clock)
+    csp = _csp(Path(static_dir) / "index.html" if static_dir else None)
     app.state.info, app.state.signer, app.state.checker = info, signer, checker
 
     def authed(request: Request) -> None:
@@ -234,7 +271,7 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
         path = request.url.path
         if not (path == "/guest" or path.startswith("/guest/")):
             return await call_next(request)
-        who = request.client.host if request.client else "?"   # uvicorn trusts Caddy's X-Forwarded-For
+        who = _client(request)
         ok, wait = guest_rate.allow(who)
         if not ok:
             return _too_many(wait)
@@ -254,6 +291,7 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
         resp.headers["X-Content-Type-Options"] = "nosniff"
         resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["Referrer-Policy"] = "no-referrer"
+        resp.headers["Content-Security-Policy"] = csp
         resp.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api") else \
             resp.headers.get("Cache-Control", "no-cache")
         return resp
@@ -261,15 +299,22 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
     # -- auth -------------------------------------------------------------------------
     @app.post("/api/login")
     async def login(request: Request) -> Response:
-        try:
-            body = await request.json()
-        except ValueError:
-            body = {}
-        wait = checker.locked_for()
+        who = _client(request)
+        wait = checker.locked_for(who)
         if wait > 0:
             return JSONResponse({"error": "too many attempts", "retry_after": round(wait)}, 429,
                                 headers={"Retry-After": str(int(wait) + 1)})
-        if not checker.check(str(body.get("password", ""))):
+        raw = b""
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > MAX_LOGIN_BYTES:
+                return JSONResponse({"error": "request too large"}, 413, headers={"Connection": "close"})
+        try:
+            body = json.loads(raw)
+        except (ValueError, RecursionError):
+            body = None
+        attempt = body.get("password") if isinstance(body, dict) else None
+        if not checker.check(attempt if isinstance(attempt, str) else "", who):
             return JSONResponse({"error": "wrong password"}, 401)
         resp = Response(status_code=204)
         resp.set_cookie(COOKIE, signer.issue(), max_age=int(session_hours * 3600), httponly=True,
@@ -277,7 +322,8 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
         return resp
 
     @app.post("/api/logout")
-    async def logout() -> Response:
+    async def logout(request: Request) -> Response:
+        signer.revoke(request.cookies.get(COOKIE))
         resp = Response(status_code=204)
         resp.delete_cookie(COOKIE, path="/")
         return resp
@@ -294,13 +340,14 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
                 "currency": info.currency, "timezone": info.timezone, "params": info.params,
                 "sectors": sorted({t["sector"] for t in info.tickers.values() if t.get("sector")}),
                 "symbols": sorted(info.tickers),
+                "names": {s: t.get("name") or s for s, t in info.tickers.items()},
                 "event_types": ["results", "guidance", "merger/acquisition", "order/contract win", "rating change",
                                 "regulatory action", "fraud/legal", "management change", "capital raise",
                                 "dividend/buyback"]}
 
     @app.get("/api/alerts")
     async def alerts(request: Request, symbol: str = "", sector: str = "", direction: str = "",
-                     q: str = "", before_id: int | None = None, limit: int = 50) -> dict:
+                     q: str = "", before_id: RowId | None = None, limit: int = 50) -> dict:
         authed(request)
         where, args = ["variant = 'filtered'"], []
         if symbol:
@@ -335,7 +382,7 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
         return {"items": items, "more": len(rows) > limit}
 
     @app.get("/api/alerts/{alert_id}")
-    async def alert_detail(request: Request, alert_id: int) -> dict:
+    async def alert_detail(request: Request, alert_id: RowId) -> dict:
         authed(request)
         with db() as conn:
             row = conn.execute(f"SELECT {ALERT_COLS} FROM alerts WHERE id = ?", (alert_id,)).fetchone()
@@ -351,7 +398,7 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
 
     @app.get("/api/news")
     async def news_list(request: Request, symbol: str = "", sector: str = "", direction: str = "",
-                        event_type: str = "", q: str = "", before_id: int | None = None, limit: int = 50) -> dict:
+                        event_type: str = "", q: str = "", before_id: RowId | None = None, limit: int = 50) -> dict:
         authed(request)
         where, args = ["1=1"], []
         stock_conds, stock_args = [], []
@@ -395,7 +442,7 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
         return {"items": items, "more": len(rows) > limit}
 
     @app.get("/api/news/{news_id}")
-    async def news_detail(request: Request, news_id: int) -> dict:
+    async def news_detail(request: Request, news_id: RowId) -> dict:
         authed(request)
         with db() as conn:
             if not _has_news_tables(conn):
@@ -455,6 +502,14 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
         p = Path(results_path)
         return {"sections": parse_results(p.read_text()) if p.exists() else []}
 
+    @app.get("/api/performance")
+    async def how_good(request: Request) -> dict:
+        authed(request)
+        with db() as conn:
+            if not _has_news_tables(conn):
+                return {"news": None}
+            return {"news": performance(conn, info.mode, {t: v.get("name", "") for t, v in info.tickers.items()}, info.timezone)}
+
     # -- push channel -------------------------------------------------------------------
     def _max_ids() -> tuple[int, int]:
         if not Path(db_path).exists():
@@ -512,15 +567,15 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
             await asyncio.sleep(push_poll_s)
 
     @app.get("/api/stream")
-    async def stream(request: Request, since: int | None = None, since_news: int | None = None,
+    async def stream(request: Request, since: RowId | None = None, since_news: RowId | None = None,
                      max_events: int | None = None):
         authed(request)
         header = request.headers.get("last-event-id") or ""
-        m = re.fullmatch(r"n(\d+):p(\d+)", header)
+        m = re.fullmatch(r"n([0-9]{1,18}):p([0-9]{1,18})", header)
         n_max, p_max = _max_ids()
         if m:
             news_last, price_last = int(m.group(1)), int(m.group(2))
-        elif header.isdigit():                       # older clients sent the price id alone
+        elif re.fullmatch(r"[0-9]{1,18}", header):   # older clients sent the price id alone
             news_last, price_last = n_max, int(header)
         else:
             news_last = since_news if since_news is not None else n_max
@@ -544,7 +599,7 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
                 "status": gv.guest_status(status_payload())}
 
     @app.get("/guest/api/news")
-    async def guest_news_list(event_type: str = "", before_id: int | None = None, limit: int = 50) -> dict:
+    async def guest_news_list(event_type: str = "", before_id: RowId | None = None, limit: int = 50) -> dict:
         where, args = ["1=1"], []
         if event_type:
             where.append("event_type = ?")
@@ -561,48 +616,45 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
             items = _guest_news(rows[:limit], conn)
         return {"items": items, "more": len(rows) > limit}
 
-    async def guest_stream_events(request: Request, who: str, news_last: int, max_events: int | None):
+    async def guest_stream_events(request: Request, news_last: int, max_events: int | None):
         """`event: news` (sanitised) and a guest status snapshot about every 5 s; no price alerts."""
         sent, tick = 0, 0
         status_every = max(1, round(5 / push_poll_s)) if push_poll_s > 0 else 5
-        try:
-            yield "retry: 5000\n\n"
-            while True:
-                if await request.is_disconnected():
+        yield "retry: 5000\n\n"
+        while True:
+            if await request.is_disconnected():
+                return
+            frames = []
+            if Path(db_path).exists():
+                with _connect(db_path) as conn:
+                    if _has_news_tables(conn):
+                        rows = conn.execute(f"SELECT {NEWS_COLS} FROM news_alerts WHERE id > ? ORDER BY id LIMIT 100",
+                                            (news_last,)).fetchall()
+                        for n in _guest_news(rows, conn):
+                            news_last = n["id"]
+                            frames.append(f"id: {news_last}\nevent: news\ndata: {json.dumps(n)}\n\n")
+            if tick % status_every == 0:
+                frames.append(f"event: status\ndata: {json.dumps(gv.guest_status(status_payload()))}\n\n")
+            for f in frames:
+                yield f
+                sent += 1
+                if max_events and sent >= max_events:
                     return
-                frames = []
-                if Path(db_path).exists():
-                    with _connect(db_path) as conn:
-                        if _has_news_tables(conn):
-                            rows = conn.execute(f"SELECT {NEWS_COLS} FROM news_alerts WHERE id > ? ORDER BY id LIMIT 100",
-                                                (news_last,)).fetchall()
-                            for n in _guest_news(rows, conn):
-                                news_last = n["id"]
-                                frames.append(f"id: {news_last}\nevent: news\ndata: {json.dumps(n)}\n\n")
-                if tick % status_every == 0:
-                    frames.append(f"event: status\ndata: {json.dumps(gv.guest_status(status_payload()))}\n\n")
-                for f in frames:
-                    yield f
-                    sent += 1
-                    if max_events and sent >= max_events:
-                        return
-                if not frames:
-                    yield ": keep-alive\n\n"
-                tick += 1
-                await asyncio.sleep(push_poll_s)
-        finally:
-            guest_slots.give(who)
+            if not frames:
+                yield ": keep-alive\n\n"
+            tick += 1
+            await asyncio.sleep(push_poll_s)
 
     @app.get("/guest/api/stream")
     async def guest_stream(request: Request, max_events: int | None = None):
-        who = request.client.host if request.client else "?"
-        if not guest_slots.take(who):
-            return _too_many(30)
         header = request.headers.get("last-event-id") or ""
-        news_last = int(header) if header.isdigit() else _max_ids()[0]
-        return StreamingResponse(guest_stream_events(request, who, news_last, max_events),
-                                 media_type="text/event-stream",
-                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+        news_last = int(header) if re.fullmatch(r"[0-9]{1,18}", header) else _max_ids()[0]
+        who = _client(request)
+        if not guest_slots.take(who):            # last step before the response, which gives it back
+            return _too_many(30)
+        return gv.SlotStream(guest_stream_events(request, news_last, max_events), guest_slots, who,
+                             media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
     @app.get("/robots.txt", include_in_schema=False)
     async def robots() -> Response:
@@ -617,9 +669,12 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
             raise HTTPException(404)
         if dist is None or not (dist / "index.html").exists():
             return HTMLResponse("<p>QuantRadar: frontend not built. Run <code>npm --prefix web run build</code>.</p>", 503)
-        f = (dist / path).resolve()
-        if path and f.is_file() and dist.resolve() in f.parents:
-            return FileResponse(f)
+        try:
+            f = (dist / path).resolve()
+            if path and f.is_file() and dist.resolve() in f.parents:
+                return FileResponse(f)
+        except (ValueError, OSError):            # NUL byte, or a name too long for the filesystem
+            raise HTTPException(404) from None
         return FileResponse(dist / "index.html")
 
     return app

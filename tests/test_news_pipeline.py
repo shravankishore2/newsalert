@@ -346,18 +346,21 @@ def test_hit_stats_and_binomial():
     assert binom_two_sided(5, 10) == pytest.approx(1.0)
     assert binom_two_sided(9, 10) == pytest.approx(0.021484375)
     assert math.isnan(binom_two_sided(0, 0))
+    assert binom_two_sided(1000, 2000) == pytest.approx(1.0)      # used to overflow from n = 1030
+    assert binom_two_sided(1100, 2000) == pytest.approx(8.5e-6, rel=0.05)
 
 
 def test_results_section_marks_small_samples_and_reports_latency():
     store = Store(":memory:")
-    for i in range(3):
+    for i, ticker in enumerate(("ALPHA", "BETA", "GAMMA", "ALPHA")):       # the last repeats the first: not scored again
         store.conn.execute("INSERT INTO news_alerts (id, item_id, created_at, published_at, source, event_type, url, classifier) "
                            "VALUES (?, ?, ?, ?, 'businessline', 'order/contract win', 'u', 'gemini')", (i + 1, i + 1, NOW + 240, NOW))
         store.conn.execute("INSERT INTO news_alert_stocks (news_alert_id, ticker, relation, direction, abn_15m, evaluated_at) "
-                           "VALUES (?, 'ALPHA', 'direct', 'up', ?, ?)", (i + 1, 0.01 if i < 2 else -0.01, NOW))
+                           "VALUES (?, ?, 'direct', 'up', ?, ?)", (i + 1, ticker, 0.01 if i < 2 else -0.01, NOW))
     text = render_news_results(store, generated=datetime(2026, 9, 28))
     assert "| All directional calls | +15 min | 3 | 66.7%" in text and "**too few**" in text
-    assert "| businessline | 3 | 4.0 min | 4.0 min |" in text
+    assert "1 repeats left out" in text
+    assert "| businessline | 4 | 4.0 min | 4.0 min |" in text
     assert "next session open" in text or "next open" in text
 
 

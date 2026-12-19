@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime
 from email.utils import parsedate_to_datetime
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -143,6 +144,48 @@ class DhanClient:
 
 # --- news --------------------------------------------------------------------
 
+MAX_FEED_BYTES = 10 * 1024 * 1024   # decompressed; real feeds are under 100 KB
+
+
+class FeedRefused(httpx.HTTPError):
+    """A feed redirected to another site, or sent far more data than a feed should."""
+
+
+def safe_url(url: str | None) -> str | None:
+    """The URL if it is plain http(s), else None (feeds supply links, e.g. `javascript:`)."""
+    try:
+        u = urlsplit(url or "")
+    except ValueError:
+        return None
+    return url if u.scheme in ("http", "https") and u.netloc else None
+
+
+def _same_site(a: httpx.URL, b: httpx.URL) -> bool:
+    bare = lambda u: u.host.lower().removeprefix("www.")
+    return bare(a) == bare(b) and b.port in (None, a.port) and (b.scheme == "https" or b.scheme == a.scheme)
+
+
+async def fetch_feed(http: httpx.AsyncClient, url: str, headers: dict[str, str]) -> tuple[int, httpx.Headers, bytes]:
+    """GET a feed: (status, headers, body). Redirects are followed only within the feed's own site,
+    so a hijacked feed can't point the server at localhost or a private address."""
+    target = httpx.URL(url)
+    for _ in range(5):
+        async with http.stream("GET", target, headers=headers, follow_redirects=False) as resp:
+            if resp.has_redirect_location:
+                nxt = target.join(resp.headers["location"])
+                if not _same_site(target, nxt):
+                    raise FeedRefused("redirect to another site")
+                target = nxt
+                continue
+            body = bytearray()
+            async for chunk in resp.aiter_bytes():
+                body += chunk
+                if len(body) > MAX_FEED_BYTES:
+                    raise FeedRefused("feed too large")
+            return resp.status_code, resp.headers, bytes(body)
+    raise FeedRefused("too many redirects")
+
+
 @dataclass(frozen=True)
 class NewsItem:
     source: str
@@ -167,12 +210,12 @@ class RssFeed:
         if self._fetched_at is not None and now - self._fetched_at < self.ttl_s:
             return self._items
         try:
-            resp = await self.http.get(self.url, headers={"User-Agent": self.ua}, follow_redirects=True)
+            status, _, content = await fetch_feed(self.http, self.url, {"User-Agent": self.ua})
         except httpx.HTTPError as e:
             raise FetchError(f"{self.name}: {type(e).__name__}") from None
-        if resp.status_code != 200:
-            raise FetchError(f"{self.name}: HTTP {resp.status_code}")
-        self._items = self.parse(resp.content)
+        if status != 200:
+            raise FetchError(f"{self.name}: HTTP {status}")
+        self._items = self.parse(content)
         self._fetched_at = now
         return self._items
 

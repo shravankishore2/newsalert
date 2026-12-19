@@ -25,7 +25,10 @@ import time
 from collections import deque
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urlsplit
+
+from starlette.responses import StreamingResponse
+
+from ..clients import safe_url as _safe_url
 
 DEFAULT_KEY_FILE = "~/.quantradar_guest_key"
 DEFAULT_PUBLIC_URL = "https://quantradar.68-233-96-25.sslip.io"
@@ -114,7 +117,7 @@ class RateWindow:
                 return False, self.per - (now - q[0])
             q.append(now)
             if len(self.hits) > 5000:                        # forget idle clients
-                for k in [k for k, v in self.hits.items() if not v]:
+                for k in [k for k, v in self.hits.items() if now - v[-1] >= self.per]:
                     del self.hits[k]
             return True, 0.0
 
@@ -143,15 +146,21 @@ class StreamSlots:
                 self.open.pop(who, None)
 
 
+class SlotStream(StreamingResponse):
+    """A stream that frees its slot however it ends, even if the client left before it began."""
+
+    def __init__(self, content, slots: StreamSlots, who: str, **kw):
+        super().__init__(content, **kw)
+        self._slots, self._who = slots, who
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._slots.give(self._who)
+
+
 # -- the sanitised alert -------------------------------------------------------------------
-
-def _safe_url(url: str | None) -> str | None:
-    try:
-        u = urlsplit(url or "")
-    except ValueError:
-        return None
-    return url if u.scheme in ("http", "https") and u.netloc else None
-
 
 def _effect(s: dict) -> str:
     d = s.get("direction")

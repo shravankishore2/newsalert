@@ -2,7 +2,7 @@
 
 export type Reason = { passed: boolean; text: string; [k: string]: unknown }
 
-export type NewsItem = { headline: string; source: string; url: string; published: string | null }
+export type NewsItem = { headline: string; source: string; url: string | null; published: string | null }
 
 export type Alert = {
   id: number
@@ -54,7 +54,7 @@ export type NewsAlert = {
   event_type: string
   confidence: number | null
   headline: string | null
-  url: string
+  url: string | null
   classifier: 'rules' | 'gemini'
   latency_s: number | null
   stocks: NewsStock[]
@@ -78,6 +78,7 @@ export type Me = {
   params: Record<string, number>
   sectors: string[]
   symbols: string[]
+  names: Record<string, string>      // ticker -> company name
   event_types: string[]
 }
 
@@ -108,7 +109,18 @@ export type Status = {
 export type ResultRow = { variant: string; alerts: number; evaluable: number; false: number; n: number;
   rate: number; ci_low: number; ci_high: number }
 export type ResultSection = { key: string; title: string; markdown: string; false_alert_rows: ResultRow[];
-  date_range: string | null; has_numbers: boolean }
+  date_range: string | null; trading_days: number | null; has_numbers: boolean
+  blocked: { false: number; n: number; ci_low: number; ci_high: number } | null }
+
+/** How many calls were right, with the range the true rate probably lies in (0 to 1). */
+export type Tally = { n: number; right: number; ci_low: number | null; ci_high: number | null }
+type Group = Tally & { key: string }
+export type NewsPerformance = {
+  waiting: number; repeats: number; days: number; first_day: string | null; last_day: string | null
+  overall: Tally; by_time: Group[]; by_event: Group[]; by_strength: Group[]
+  latest: { id: number; ticker: string; name: string; event_type: string; direction: 'up' | 'down'; created_at: number; move: number; right: boolean }[]
+  speed: { source: string; n: number; half_s: number; most_s: number }[]
+}
 
 export class Unauthorized extends Error {}
 
@@ -123,6 +135,7 @@ export const api = {
   me: () => get<Me>('/api/me'),
   status: () => get<Status>('/api/status'),
   results: () => get<{ sections: ResultSection[] }>('/api/results'),
+  performance: () => get<{ news: NewsPerformance | null }>('/api/performance'),
   alert: (id: number) => get<AlertDetail>(`/api/alerts/${id}`),
   newsItem: (id: number) => get<NewsDetail>(`/api/news/${id}`),
   news: (q: Record<string, string | number | undefined>) => {
@@ -179,6 +192,19 @@ export function fmtDate(ts: number, tz: string) {
     .format(new Date(ts * 1000))
 }
 
+/** The calendar day in the market's time zone, for grouping ("2026-12-19"). */
+export function dayKey(ts: number, tz: string) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ts * 1000))
+}
+
+/** "Sat 19 Dec" (the year is added only when it isn't this one). */
+export function fmtDay(ts: number, tz: string) {
+  const d = new Date(ts * 1000)
+  const thisYear = dayKey(ts, tz).slice(0, 4) === dayKey(Date.now() / 1000, tz).slice(0, 4)
+  return new Intl.DateTimeFormat('en-GB', { timeZone: tz, weekday: 'short', day: 'numeric', month: 'short',
+    ...(thisYear ? {} : { year: 'numeric' }) }).format(d).replace(',', '')
+}
+
 export const SOURCE_LABEL: Record<string, string> = { nse: 'NSE filing', businessline: 'BusinessLine' }
 
 export function fmtDuration(s: number | null | undefined) {
@@ -193,7 +219,7 @@ export function fmtDuration(s: number | null | undefined) {
 
 export type ResultCard = {
   ticker: string; name: string; sector: string; date: string; first_alert_at: number
-  sources: { source: string; headline: string | null; url: string; at: number; classifier: string }[]
+  sources: { source: string; headline: string | null; url: string | null; at: number; classifier: string }[]
   briefing: string
   figures: { period?: string | null; revenue_cr?: number | null; revenue_yoy_pct?: number | null; profit_cr?: number | null;
     profit_yoy_pct?: number | null; eps?: number | null; eps_yoy_pct?: number | null } | null
@@ -208,7 +234,7 @@ export type ResultCard = {
 }
 
 export type ActionItem = { ticker: string; name: string; sector: string; kind: string; action_date: string | null;
-  label: string; url: string; filed_at: number; upcoming: boolean }
+  label: string; url: string | null; filed_at: number; upcoming: boolean }
 
 export const boards = {
   results: (days = 7) => get<{ items: ResultCard[]; expectations_configured: boolean }>(`/api/board/results?days=${days}`),

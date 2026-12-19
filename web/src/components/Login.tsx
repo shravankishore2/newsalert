@@ -17,16 +17,18 @@ export default function Login({ onDone }: { onDone: () => void }) {
   }
 
   return (
-    <div className="login">
+    <main className="gate">
       <form onSubmit={submit}>
-        <h1>QuantRadar</h1>
-        <p>Private dashboard. The news sources' licences allow personal use only, so it needs a password.</p>
-        <label className="sr-only" htmlFor="pw">Password</label>
-        <input id="pw" type="password" autoComplete="current-password" autoFocus placeholder="Password"
-          value={pw} onChange={(e) => setPw(e.target.value)} />
-        {error && <div className="error" role="alert">{error}</div>}
-        <button className="btn primary" disabled={busy || !pw}>{busy ? 'Checking…' : 'Log in'}</button>
+        <h1 className="brand"><img src="/favicon.svg" alt="" width="28" height="28" />QuantRadar</h1>
+        <p>The news licences cover personal use only, so this dashboard is private.</p>
+        <label htmlFor="pw">Password</label>
+        <div className="gate-row">
+          <input id="pw" className="ctl" type="password" autoComplete="current-password" autoFocus aria-invalid={!!error}
+            aria-describedby={error ? 'pw-err' : undefined} value={pw} onChange={(e) => setPw(e.target.value)} />
+          <button className="btn primary" disabled={busy || !pw}>{busy ? 'Checking…' : 'Log in'}</button>
+        </div>
+        {error && <p id="pw-err" className="gate-error" role="alert">{error}</p>}
       </form>
-    </div>
+    </main>
   )
 }

@@ -13,6 +13,7 @@ import json
 import sqlite3
 from datetime import datetime
 
+from ..clients import safe_url
 from ..market import IST, MarketCalendar
 from ..news.evaluate import evaluate_stock
 from ..news.expectations import surprise_pct, verdict
@@ -66,7 +67,7 @@ def results_board(conn: sqlite3.Connection, info, prices, calendar: MarketCalend
         c["first_alert_at"] = min(c["first_alert_at"], r["created_at"])
         if r["created_at"] <= c["_alert"]["created_at"]:
             c["_alert"] = r
-        c["sources"].append({"source": r["source"], "headline": r["headline"], "url": r["url"],
+        c["sources"].append({"source": r["source"], "headline": r["headline"], "url": safe_url(r["url"]),
                              "at": r["created_at"], "classifier": r["classifier"]})
         if r["reason"] and r["classifier"] == "gemini":
             c["reasons"].append(r["reason"])
@@ -152,6 +153,6 @@ def actions_board(conn: sqlite3.Connection, info, now_ts: float, days: int = 30)
         seen.add(key)
         t = info.tickers[sym]
         out.append({"ticker": sym, "name": t.get("name", ""), "sector": t.get("sector", ""), "kind": kind,
-                    "action_date": when, "label": label, "url": url, "filed_at": pub or fetched,
+                    "action_date": when, "label": label, "url": safe_url(url), "filed_at": pub or fetched,
                     "upcoming": bool(when and when >= datetime.fromtimestamp(now_ts, IST).date().isoformat())})
     return out
