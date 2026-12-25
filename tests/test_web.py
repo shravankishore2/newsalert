@@ -6,6 +6,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from newsalert.news.models import CALLED_SINCE
 from newsalert.signals import Alert
 from newsalert.store import Store
 from newsalert.web.app import SiteInfo, create_app, parse_results
@@ -121,6 +122,38 @@ def test_password_check_unit():
     assert s.valid(tok) and not SessionSigner(b"j" * 32, clock=c).valid(tok)
 
 
+def test_guessing_from_two_addresses_cannot_lock_the_owner_out():
+    """Two addresses at the per-client limit (5 tries a minute each) fill the 300-an-hour cap in 30 minutes. That cap
+    used to lock everyone out, the owner too, for as long as the guessing went on."""
+    c = Clock()
+    pc = PasswordCheck("s3cret", clock=c)
+    pc.check("s3cret", "10.0.0.9")                                # the owner logged in earlier from home
+    start = c.t
+    while c.t - start < 31 * 60:
+        for ip in ("203.0.113.1", "203.0.113.2"):
+            for _ in range(5):
+                if pc.locked_for(ip) == 0:
+                    pc.check("guess", ip)
+        c.t += 61
+    assert pc.locked_for("203.0.113.1") > 1500 and not pc.check("s3cret", "203.0.113.1")   # guessers stay locked
+    assert pc.locked_for("198.51.100.7") == 0 and pc.check("s3cret", "198.51.100.7")       # owner, new address
+    assert not pc.check("typo", "10.0.0.9") and pc.check("s3cret", "10.0.0.9")             # owner, known address
+
+
+def test_session_secret_keeps_logins_across_restarts(monkeypatch):
+    from newsalert.__main__ import _session_secret
+    from newsalert.config import load_secrets
+    monkeypatch.setenv("DASHBOARD_SECRET", "x" * 40)
+    key = _session_secret(load_secrets("/nonexistent/.env"))
+    tok = SessionSigner(key).issue()
+    assert SessionSigner(_session_secret(load_secrets("/nonexistent/.env"))).valid(tok)    # a new process accepts it
+    monkeypatch.setenv("DASHBOARD_SECRET", "short")
+    with pytest.raises(SystemExit):
+        _session_secret(load_secrets("/nonexistent/.env"))
+    monkeypatch.setenv("DASHBOARD_SECRET", "")
+    assert _session_secret(load_secrets("/nonexistent/.env")) is None
+
+
 # --- data ------------------------------------------------------------------------------
 
 def test_alert_list_filters_and_search(env):
@@ -215,6 +248,21 @@ def test_performance_counts_calls_from_the_database(env):
     store.conn.commit()
     p2 = client.get("/api/performance").json()["news"]
     assert (p2["overall"]["right"], p2["overall"]["n"], p2["days"], p2["repeats"]) == (3, 4, 2, 1)
+    # medium news isn't a repeat of low news on the same stock and day, and everything called before the switch stays on record
+    call(10, "results", "up", 0.02, strength="medium")
+    store.conn.commit()
+    p3 = client.get("/api/performance").json()["news"]
+    assert {g["key"]: g["n"] for g in p3["by_strength"]} == {"high": 4, "low": 1, "medium": 1}
+    assert (p3["overall"]["n"], p3["before"]["right"], p3["before"]["n"]) == (4, 3, 4)
+    # what counts as "since the switch" is when it was sent, not the trading day it's measured on
+    switch = CALLED_SINCE.timestamp()
+    for nid, sent in ((11, switch - 60), (12, switch + 60)):
+        call(nid, "results", "up", 0.02, ticker=f"T{nid}")
+        store.conn.execute("UPDATE news_alerts SET created_at = ? WHERE id = ?", (sent, nid))
+        store.conn.execute("UPDATE news_alert_stocks SET t0 = ? WHERE news_alert_id = ?", (switch + 2 * 86400, nid))
+    store.conn.commit()
+    p4 = client.get("/api/performance").json()["news"]
+    assert (p4["since"]["n"], p4["since"]["days"], p4["overall"]["n"], p4["before"]["n"]) == (1, 1, 6, 5)
     assert p["speed"][0]["n"] == 8 and p["speed"][0]["half_s"] <= p["speed"][0]["most_s"]
 
 
@@ -413,3 +461,47 @@ def test_news_alert_includes_feed_summary_for_businessline_only(env):
     items = {i["id"]: i for i in client.get("/api/news").json()["items"]}
     assert items[1]["summary"] == "Order worth Rs 500 cr from railways"
     assert items[2]["summary"] is None
+
+
+async def test_push_streams_share_one_database_read():
+    """Each open stream used to query SQLite every second on the event loop; now streams asking the same thing share
+    one read, done on a worker thread."""
+    import asyncio
+    import time as _time
+    from newsalert.web.app import SharedPoll
+    calls = []
+
+    def read(x):
+        calls.append(x)
+        _time.sleep(0.05)
+        return x * 2
+
+    sp = SharedPoll(ttl=10)
+    assert await asyncio.gather(*(sp.get(("ids",), read, 21) for _ in range(20))) == [42] * 20 and calls == [21]
+    assert await sp.get(("new", 1), read, 1) == 2 and calls == [21, 1]
+    sp.ttl = 0                                                       # stale: read again
+    await sp.get(("ids",), read, 21)
+    assert calls == [21, 1, 21]
+
+
+def test_damaged_token_cache_does_not_break_status(tmp_path):
+    from newsalert.__main__ import _token_from_cache
+    p = tmp_path / "dhan_token.json"
+    assert _token_from_cache(str(p), True) is None                                   # no file yet
+    for bad in ("{", "[]", '{"client_id": "1"}', '{"expiry": "2026-09-28T22:03:00"}', '{"expiry": 5}'):
+        p.write_text(bad)
+        assert _token_from_cache(str(p), True) is None, bad
+    p.write_text('{"expiry": "2099-01-01T00:00:00+05:30", "access_token": "SECRET"}')
+    st = _token_from_cache(str(p), False)
+    assert st["value"]["state"] == "valid" and st["value"]["auto_refresh"] is False and "SECRET" not in json.dumps(st)
+
+
+def test_demo_can_have_its_own_password(monkeypatch):
+    from newsalert.__main__ import _password
+    from newsalert.config import load_secrets
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "live-pw")
+    monkeypatch.setenv("DEMO_PASSWORD", "")
+    assert _password(load_secrets("/nonexistent/.env"), True) == "live-pw"       # unchanged until it's set
+    monkeypatch.setenv("DEMO_PASSWORD", "demo-pw")
+    sec = load_secrets("/nonexistent/.env")
+    assert _password(sec, True) == "demo-pw" and _password(sec, False) == "live-pw"

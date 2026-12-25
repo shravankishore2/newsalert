@@ -48,6 +48,9 @@ GUEST_NEWS_FIELDS = ("id", "created_at", "published_at", "latency_s", "source", 
 GUEST_STOCK_FIELDS = ("ticker", "name", "sector", "relation", "direction", "strength", "called",
                       "move_since_alert", "ret_15m", "ret_1h", "ret_close", "abn_15m", "abn_1h", "abn_close")
 GUEST_LINK_FIELDS = ("symbol", "direction", "move", "minutes_after")
+# "Move since the alert" is only shown while the event study hasn't scored the alert yet, which takes at most a
+# long weekend. The window is capped so an old alert never makes the server read months of prices.
+MOVE_SINCE_MAX_S = 5 * 86400
 
 
 # -- key -----------------------------------------------------------------------------------
@@ -164,10 +167,11 @@ class SlotStream(StreamingResponse):
 
 def _effect(s: dict) -> str:
     who, d = f"{s['ticker']} ({s['relation']})", s.get("direction")
+    impact = f", {s['strength']} impact" if s.get("strength") else ""
     if s.get("called"):
-        return f"{who}: expected {d}, {s['strength']} impact"
-    lean = {"up": "good news", "down": "bad news"}.get(d, "neither good nor bad news")
-    return f"{who}: {lean}" + (f", {s['strength']} impact" if s.get("strength") else "") + ", no call"
+        return f"{who}: expected {d}{impact}"
+    lean = {"up": "positive for the stock", "down": "negative for the stock"}.get(d, "neither clearly positive nor negative")
+    return f"{who}: {lean}{impact}, no call"
 
 
 def reasoning(n: dict, stocks: list[dict]) -> str:
@@ -191,7 +195,7 @@ def reasoning(n: dict, stocks: list[dict]) -> str:
 def _move_since(prices, symbol: str, t: float, now_ts: float) -> float | None:
     """Fractional move from the last price at or before the alert to the latest one."""
     try:
-        px = prices(symbol, int(t) - 900, int(now_ts))
+        px = prices(symbol, int(t) - 900, int(min(now_ts, t + MOVE_SINCE_MAX_S)))
     except Exception:                                        # a missing table/symbol: just no number
         return None
     before = [p for ts, p in px if ts <= t]
@@ -208,7 +212,8 @@ def guest_news(n: dict, prices=None, now_ts: float | None = None) -> dict:
         g = {k: s.get(k) for k in GUEST_STOCK_FIELDS}
         g["move_since_alert"] = (_move_since(prices, s["ticker"], n["created_at"], now_ts)
                                  if prices is not None and now_ts is not None and s.get("ret_close") is None
-                                 and s["relation"] == "direct" else None)
+                                 and s.get("evaluated_at") is None          # scored, or never can be ("no price at t0")
+                                 and now_ts - n["created_at"] < MOVE_SINCE_MAX_S and s["relation"] == "direct" else None)
         stocks.append(g)
     out = {
         "id": n["id"], "created_at": n["created_at"], "published_at": n.get("published_at"),

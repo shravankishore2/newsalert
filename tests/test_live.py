@@ -138,3 +138,15 @@ async def test_warm_start_restores_engine_state_after_restart():
     async with http2:
         s = await mon2.run_cycle()
     assert s.alerts == 1                         # without warm start: 0 (warm-up not reached)
+
+
+async def test_a_cycle_saves_its_prices_in_one_commit():
+    """Each price used to get a commit of its own: 501 disk syncs a minute, counted in the alerts' latency too."""
+    clock, fake, http, mon = setup(datetime(2026, 10, 1, 10, 0, tzinfo=IST))
+    sql = []
+    mon.store.conn.set_trace_callback(sql.append)
+    async with http:
+        await mon.run_cycle()
+    mon.store.conn.set_trace_callback(None)
+    assert sum(s.strip().upper() == "COMMIT" for s in sql) == 2      # the prices, then the cycle status
+    assert mon.store.conn.execute("SELECT COUNT(*) FROM quotes").fetchone()[0] == len(mon.instruments)

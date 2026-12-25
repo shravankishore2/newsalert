@@ -5,8 +5,8 @@ index's has the sign we called, exact ties are left out, and a call without a pr
 isn't counted at that horizon. A stock counts once per direction and trading day, so that five articles on
 one story are one call, not five.
 
-Only high-impact news is called (news/models.py). What we'd have said on the rest is scored too, but only to show how
-each impact does; it isn't in any other number here.
+Only high-impact news is called (news/models.py), and every number here is about that, whenever it was sent, except two:
+`by_strength` also scores the impacts we don't call, and `before` is every call made while all impacts were called.
 """
 
 from __future__ import annotations
@@ -40,17 +40,21 @@ def performance(conn: sqlite3.Connection, mode: str, names: dict[str, str], tz: 
     def day(r: sqlite3.Row) -> str:
         return datetime.fromtimestamp(r["start"], zone).date().isoformat()
 
+    def once(some: list[sqlite3.Row], *also: str) -> list[sqlite3.Row]:
+        return first_calls(some, lambda r: (r["ticker"], r["direction"], day(r), *(r[k] for k in also)))
+
     def called(r: sqlite3.Row) -> bool:
         return is_call(r["direction"], r["strength"])
 
-    def once(some: list[sqlite3.Row]) -> list[sqlite3.Row]:
-        return first_calls(some, lambda r: (r["ticker"], r["direction"], day(r), called(r)))
-
     priced = [r for r in rows if any(r[col] is not None for _, col in HORIZONS)]
-    everything = once(priced)[::-1]                          # newest first
-    calls = [r for r in everything if called(r)]
+    counted = [r for r in priced if called(r)]
+    calls = once(counted)[::-1]                              # newest first
     scored = [r for r in calls if r["abn_close"]]
     days = sorted({day(r) for r in scored})
+    # High impact was chosen because it did best on the calls before the switch, so only those sent after it test the choice.
+    switch = CALLED_SINCE.timestamp()
+    since = [r for r in scored if r["created_at"] >= switch]
+    before = once([r for r in priced if r["created_at"] < switch])
 
     def groups(some: list[sqlite3.Row], key: str) -> list[dict]:
         some = [r for r in some if r["abn_close"] and r[key]]
@@ -65,14 +69,15 @@ def performance(conn: sqlite3.Connection, mode: str, names: dict[str, str], tz: 
             speed.append({"source": source, "n": len(took), "half_s": percentile(took, .5), "most_s": percentile(took, .95)})
 
     return {"waiting": len(once([r for r in rows if r["evaluated_at"] is None and called(r)])),
-            "repeats": sum(map(called, priced)) - len(calls),
+            "repeats": len(counted) - len(calls),
             "days": len(days), "first_day": days[0] if days else None, "last_day": days[-1] if days else None,
             "overall": tally(scored),
-            # high impact was chosen because it did best up to this day, so only calls from here on test the choice
-            "since": {"day": CALLED_SINCE, **tally([r for r in scored if day(r) >= CALLED_SINCE])},
+            "since": {"day": CALLED_SINCE.date().isoformat(), "days": len({day(r) for r in since}), **tally(since)},
+            "before": tally(before),
             "by_time": [{"key": k, **tally(calls, col)} for k, col in HORIZONS],
             "by_event": groups(scored, "event_type"),
-            "by_strength": [{**g, "called": is_call("up", g["key"])} for g in groups(everything, "strength")],
+            # each impact by itself, so that one never hides another as a repeat
+            "by_strength": [{**g, "called": is_call("up", g["key"])} for g in groups(once(priced, "strength"), "strength")],
             "latest": [{"id": r["id"], "ticker": r["ticker"], "name": names.get(r["ticker"], ""), "event_type": r["event_type"],
                         "direction": r["direction"], "created_at": r["created_at"], "move": r["abn_close"],
                         "right": (r["direction"] == "up") == (r["abn_close"] > 0)} for r in scored[:latest]],

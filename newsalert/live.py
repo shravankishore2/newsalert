@@ -15,7 +15,9 @@ Alerts are written to SQLite; the dashboard (web/app.py) pushes new rows to brow
 News comes from the separate news service (news/ingest.py); a price alert on a stock within
 `link_window_min` after a news alert on that stock is linked to it.
 Latency is measured from the LTP response being parsed (received) to the alert row being
-committed (sent). The dashboard's push loop adds at most its poll interval on top.
+written (sent), which happens in one statement, so the dashboard never sees an alert without it.
+Alerts go out before the cycle's prices are saved, which is one commit for all of them. The
+dashboard's push loop adds at most its poll interval on top.
 Status for the dashboard (cycle times, token, feed health) is written to the status table.
 """
 
@@ -93,6 +95,7 @@ class LiveMonitor:
             return stats
         received_ns = time.perf_counter_ns()
         ts = int(self.clock())
+        quotes = []
         # index first, so the correlation filter sees this cycle's index price
         for ins in self.instruments:
             px = prices.get(ins.symbol)
@@ -102,10 +105,11 @@ class LiveMonitor:
                 continue
             stats.ok += 1
             alert = self.engine.on_price(ins.symbol, ts, px)
-            self.store.insert_quote(ins.symbol, ts, px)
+            quotes.append((ins.symbol, ts, px))
             if alert is not None:
                 stats.alerts += 1
                 self._dispatch(alert, received_ns)
+        self.store.insert_quotes(quotes)
         self._publish_cycle(started, stats, None)
         return stats
 
@@ -115,12 +119,9 @@ class LiveMonitor:
                                         "missing": stats.failures[:20]}, now=self.clock())
 
     def _dispatch(self, alert: Alert, received_ns: int) -> None:
-        alert_id = self.store.insert_alert(alert, mode="live", run_id=self.run_id, variant="filtered",
-                                           received_ns=received_ns, sent_ns=None, delivered=False)
         sent_ns = time.perf_counter_ns()
-        self.store.conn.execute("UPDATE alerts SET sent_ns=?, latency_ms=?, delivered=1 WHERE id=?",
-                                (sent_ns, (sent_ns - received_ns) / 1e6, alert_id))
-        self.store.conn.commit()
+        alert_id = self.store.insert_alert(alert, mode="live", run_id=self.run_id, variant="filtered",
+                                           received_ns=received_ns, sent_ns=sent_ns, delivered=True)
         linked = self.store.link_price_alert(alert_id, alert.symbol, alert.ts, int(self.link_window_s))
         log.info("ALERT %s %+.2f%% latency=%.1fms%s", alert.symbol, alert.move * 100, (sent_ns - received_ns) / 1e6,
                  f" linked to news {linked}" if linked else "")

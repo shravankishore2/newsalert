@@ -21,6 +21,8 @@ class Secrets:
     dashboard_password: str
     gemini_api_key: str
     finnhub_api_key: str
+    dashboard_secret: str = ""
+    demo_password: str = ""
 
     def missing(self, *names: str) -> list[str]:
         """Env-var names (e.g. DHAN_PIN) of the given fields that are empty."""
@@ -52,6 +54,8 @@ def load_secrets(env_file: str | Path = ".env") -> Secrets:
         dashboard_password=os.getenv("DASHBOARD_PASSWORD", ""),
         gemini_api_key=os.getenv("GEMINI_API_KEY", ""),
         finnhub_api_key=os.getenv("FINNHUB_API_KEY", ""),
+        dashboard_secret=os.getenv("DASHBOARD_SECRET", ""),
+        demo_password=os.getenv("DEMO_PASSWORD", ""),
     )
 
 

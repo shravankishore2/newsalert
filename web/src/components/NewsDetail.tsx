@@ -76,17 +76,19 @@ export default function NewsDetail({ me, id }: { me: Me; id: number }) {
               {n.stocks.map((s) => (
                 <li key={`${s.ticker}-${s.relation}`}>
                   <div className="who-row"><strong className="tk">{s.ticker}</strong><Signal {...s} /></div>
-                  <p>{s.direction === 'up' ? 'Good news' : s.direction === 'down' ? 'Bad news' : 'Neither clearly good nor bad'}{s.relation !== 'direct' ? `, as a ${s.relation}` : ''}.{!s.called && ' No call.'}
+                  <p>{s.direction === 'up' ? 'Positive for the stock' : s.direction === 'down' ? 'Negative for the stock' : 'Neither clearly positive nor negative'}{s.relation !== 'direct' ? `, as a ${s.relation}` : ''}.{!s.called && ' No call.'}
                     {n.classifier === 'gemini' && s.reason ? ` ${s.reason}` : ''}</p>
                 </li>
               ))}
             </ul>
-            {n.stocks.some((s) => !s.called) && <p className="secondary">Only high-impact news gets an up or down call. On the rest
-              we were <Link to="/performance">no better than a coin flip</Link>.</p>}
+            {n.stocks.some((s) => s.direction && s.strength !== 'high') && <p className="secondary">{n.stocks.some((s) => s.direction && !s.called)
+              ? `Only high-impact headlines get an up or down call${filing ? ', never filings' : ''}. On the rest we were `
+              : 'We have since stopped calling medium and low impact, where we were '}
+              <Link to="/performance">no better than a coin flip</Link>.</p>}
             <p className="secondary">{n.classifier === 'gemini'
               ? <>Gemini read the headline and feed summary{n.confidence !== null ? `, and was ${Math.round(n.confidence * 100)}% sure` : ''}.</>
-              : <>Local rules matched the filing's subject. NSE text is never stored or sent to a model, and it counts as good or bad only where the
-                type of filing makes that clear.</>}</p>
+              : <>Local rules matched the filing's subject. NSE text is never stored or sent to a model, and it counts as positive or negative only
+                where the type of filing makes that clear.</>}</p>
           </section>
           {n.linked_price_alerts.length > 0 && (
             <section aria-labelledby="lk">

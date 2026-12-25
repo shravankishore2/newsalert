@@ -12,6 +12,8 @@ For each affected stock of each news alert:
   with an exact two-sided binomial test, alongside a Wilson 95% interval.
 - One story often arrives as a filing and then as several articles. They share one price move,
   so a stock counts once per direction and trading day: the first call that has a price.
+- Only high-impact news is called (models.py), so the tables are about that, as on the Model performance page.
+  The impacts we don't call are scored in one table of their own.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ from typing import Callable, Iterable
 from ..market import IST, MarketCalendar
 from ..replay import percentile, wilson
 from ..store import Store
-from .models import is_call
+from .models import CALLED_SINCE, is_call
 
 PriceFn = Callable[[str, float, float], list[tuple[int, float]]]   # symbol, start (excl), end (incl)
 HORIZONS = (("15m", 15 * 60), ("1h", 60 * 60))
@@ -128,7 +130,7 @@ def hit_stats(rows: list[tuple[str, float | None]]) -> dict:
 def render_news_results(store: Store, *, generated: datetime, min_n: int = 30, mode: str = "live") -> str:
     rows = store.conn.execute(
         """SELECT a.event_type, s.relation, s.direction, s.abn_15m, s.abn_1h, s.abn_close, a.source, s.evaluated_at,
-                  s.ticker, COALESCE(s.t0, a.created_at), s.strength
+                  s.ticker, COALESCE(s.t0, a.created_at), s.strength, a.created_at
            FROM news_alert_stocks s JOIN news_alerts a ON a.id = s.news_alert_id WHERE a.mode = ?
            ORDER BY a.created_at, s.id""", (mode,)).fetchall()
     alerts = store.conn.execute("SELECT created_at, published_at, source FROM news_alerts WHERE mode=?", (mode,)).fetchall()
@@ -136,7 +138,14 @@ def render_news_results(store: Store, *, generated: datetime, min_n: int = 30, m
     by_status = dict(store.conn.execute("SELECT status, COUNT(*) FROM news_items GROUP BY status").fetchall())
     evaluated = [r for r in rows if r[7] is not None]
     priced = [r for r in evaluated if r[2] and any(x is not None for x in r[3:6])]
-    calls = first_calls(priced, lambda r: (r[8], r[2], datetime.fromtimestamp(r[9], IST).date()))
+
+    def once(some: list, *also: int) -> list:
+        return first_calls(some, lambda r: (r[8], r[2], datetime.fromtimestamp(r[9], IST).date(), *(r[i] for i in also)))
+
+    counted = [r for r in priced if is_call(r[2], r[10])]
+    calls = once(counted)
+    before = once([r for r in priced if r[11] < CALLED_SINCE.timestamp()])
+    switched = f"{CALLED_SINCE.day} {CALLED_SINCE:%B %Y}"
 
     def fmt_rng(a, b):
         f = lambda t: datetime.fromtimestamp(t, IST).strftime("%Y-%m-%d %H:%M IST")
@@ -156,10 +165,13 @@ def render_news_results(store: Store, *, generated: datetime, min_n: int = 30, m
          "(news published outside market hours is measured from the next open).",
          "- **Returns:** stock minus NIFTY 50 over t0→+15 min, t0→+1 h and t0→that session's close. "
          "Horizons that would run past the close are left empty.",
+         f"- **Calls:** since {switched} only high-impact news gets an up or down call; before that every impact did. "
+         "Unless a table says otherwise it counts high impact only, whenever it was sent.",
          "- **Hit:** the abnormal return has the predicted sign. Ties excluded. Calls without a direction "
          "(most rule-classified NSE filings) are counted but not scored.",
          "- **Repeats:** a stock counts once per direction and trading day (the first call), because later articles "
-         f"on the same story share its price move. {len(priced) - len(calls):,} repeats left out.",
+         f"on the same story share its price move. {len(counted) - len(calls):,} high-impact repeats left out. By impact, a "
+         "stock counts once for each impact too, so those rows can add up to more than the row for every impact.",
          "- **Baseline:** a random up/down call hits 50% in expectation, so each hit rate is tested against 50% "
          "(exact two-sided binomial test) with a Wilson 95% CI.", ""]
 
@@ -180,20 +192,20 @@ def render_news_results(store: Store, *, generated: datetime, min_n: int = 30, m
                 L.append(f"| {name} | {hz} | {st['n']} | {st['rate']:.1%} ({st['ci'][0]:.1%}–{st['ci'][1]:.1%}) "
                          f"| {st['p']:.3f} | {note} |")
         if not any_row:
-            L.append("| — | — | 0 | — | — | no evaluated alerts yet |")
+            # the page shows only the method while nothing at all is scored, and goes by these words (Performance.tsx)
+            L.append(f"| — | — | 0 | — | — | {'none yet' if priced else 'no evaluated alerts yet'} |")
         L.append("")
 
-    ev = calls
-    table("Direction hit rate: all", [("All directional calls", ev)])
-    # counted as the rule works: a high-impact call isn't a repeat of medium or low news that was never called
-    by_impact = first_calls(priced, lambda r: (r[8], r[2], datetime.fromtimestamp(r[9], IST).date(), is_call(r[2], r[10])))
-    table("Direction hit rate by impact (only high is shown as a call)",
+    table("Direction hit rate: all", [("High impact, the only calls we make now", calls),
+                                      (f"Every impact, as called until {switched}", before)])
+    by_impact = once(priced, 10)                 # each impact by itself, so that one never hides another as a repeat
+    table("Direction hit rate by impact (medium and low are no longer called)",
           [(k.capitalize(), [r for r in by_impact if r[10] == k]) for k in ("high", "medium", "low")])
-    types = sorted({r[0] for r in ev})
-    table("Direction hit rate by event type", [(t, [r for r in ev if r[0] == t]) for t in types])
-    table("Direction hit rate by relation",
-          [("Direct", [r for r in ev if r[1] == "direct"]),
-           ("Second-order (competitor/supplier/customer/peer)", [r for r in ev if r[1] != "direct"])])
+    types = sorted({r[0] for r in calls})
+    table("Direction hit rate by event type (high impact)", [(t, [r for r in calls if r[0] == t]) for t in types])
+    table("Direction hit rate by relation (high impact)",
+          [("Direct", [r for r in calls if r[1] == "direct"]),
+           ("Second-order (competitor/supplier/customer/peer)", [r for r in calls if r[1] != "direct"])])
 
     L.extend(["### Latency: publication to our alert", "",
               "| Source | n | p50 | p95 | Note |", "|---|---:|---:|---:|---|"])

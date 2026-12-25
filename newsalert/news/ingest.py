@@ -122,12 +122,11 @@ class NewsService:
         except ET.ParseError:
             feed.health.update(ok=False, error="bad XML", checked_at=now)
             return 0
-        feed.etag, feed.last_modified = resp_headers.get("etag"), resp_headers.get("last-modified")
-        new = 0
         items = root.findall(".//item")
-        for it in items:
-            new += self._store_item(feed, it, now)
-        self.store.conn.commit()
+        with self.store.conn:          # all of the feed's new items or none: an error rolls back, and they come again
+            new = sum(self._store_item(feed, it, now) for it in items)
+        # only once stored: with the new ETag the feed would answer 304 and never send those items again
+        feed.etag, feed.last_modified = resp_headers.get("etag"), resp_headers.get("last-modified")
         feed.health.update(ok=True, error=None, checked_at=now, last_ok_at=now, items=len(items), new=new)
         return new
 
@@ -195,12 +194,20 @@ class NewsService:
         done = 0
         # 1) cache hits (same headline+summary seen in another feed) - no API call
         rows = self.store.conn.execute(
-            """SELECT n.id, c.classification, c.rejected FROM news_items n JOIN classification_cache c
+            """SELECT n.id, c.content_hash, c.classification, c.rejected FROM news_items n JOIN classification_cache c
                ON c.content_hash = n.content_hash WHERE n.status='pending'""").fetchall()
-        for item_id, cls, rej in rows:
-            self._apply(item_id, Classification.model_validate_json(cls), json.loads(rej or "[]"), None)
-            done += 1
-        self.store.conn.commit()
+        with self.store.conn:
+            for item_id, h, cls, rej in rows:
+                try:
+                    c = Classification.model_validate_json(cls)
+                except ValueError:
+                    # A cached answer that no longer passes the checks (the schema got stricter) would fail every
+                    # poll and stop all classification: drop it, so Gemini classifies the item afresh.
+                    log.warning("dropping a cached classification that no longer validates (%s)", h[:12])
+                    self.store.conn.execute("DELETE FROM classification_cache WHERE content_hash=?", (h,))
+                    continue
+                self._apply(item_id, c, json.loads(rej or "[]"), None)
+                done += 1
         if self.gemini is None:
             return done
         # 2) Gemini, batch by batch, while quota allows
@@ -221,15 +228,15 @@ class NewsService:
                 log.warning("gemini: %s", e)
                 break
             self.last_error = None                # a successful call clears an earlier outage
-            for o in outs:
-                self._apply(o.id, o.classification, o.rejected_tickers, o.error)
-                if o.classification is not None:
-                    self.store.conn.execute(
-                        "INSERT OR IGNORE INTO classification_cache VALUES (?,?,?,?,?)",
-                        (hashes[o.id], o.classification.model_dump_json(), json.dumps(o.rejected_tickers),
-                         self.gemini.model, self.clock()))
-                done += 1
-            self.store.conn.commit()
+            with self.store.conn:                 # the whole batch or none of it
+                for o in outs:
+                    self._apply(o.id, o.classification, o.rejected_tickers, o.error)
+                    if o.classification is not None:
+                        self.store.conn.execute(
+                            "INSERT OR IGNORE INTO classification_cache VALUES (?,?,?,?,?)",
+                            (hashes[o.id], o.classification.model_dump_json(), json.dumps(o.rejected_tickers),
+                             self.gemini.model, self.clock()))
+                    done += 1
             if not outs:
                 break
         return done
@@ -320,6 +327,7 @@ class NewsService:
             try:
                 await self.run_once()
             except Exception as e:   # keep the service alive; the error shows in the status bar
+                self.store.conn.rollback()        # undo anything half-done, or the status write below would commit it
                 self.last_error = f"{type(e).__name__}: {e}"
                 log.exception("news poll failed")
                 self.publish_status()

@@ -88,6 +88,7 @@ def test_write_results_replaces_only_its_own_section(tmp_path):
     assert "us numbers v1" in text and "nse numbers v2" in text and "nse numbers v1" not in text
     assert text.count("<!-- results:nse:start -->") == 1
     assert text.index("## NSE") < text.index("## US")   # newest market listed first
+    assert [f.name for f in tmp_path.iterdir()] == ["RESULTS.md"]     # swapped in whole, no copy left behind
 
 
 def test_shipped_results_keep_us_section_and_numbers():

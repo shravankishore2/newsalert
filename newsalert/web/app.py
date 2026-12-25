@@ -1,8 +1,10 @@
 """FastAPI dashboard: alerts, detail, status, results, and a server-sent-events push channel.
 
-The web server only reads SQLite. Whoever produces alerts (live mode or the demo replay
-driver) writes them there, possibly from another process; the push channel polls for
-rows with a higher id every `push_poll_s` and sends them to connected browsers.
+The web server only reads SQLite (`serve` creates missing tables once, at startup), on worker
+threads, so one slow read never stalls the other requests. Whoever produces alerts (live mode or
+the demo replay driver) writes them there, possibly from another process; the push channel checks
+for rows with a higher id every `push_poll_s`, one check shared by all open streams, and sends
+them to connected browsers.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from pydantic import Field
 
 from ..clients import safe_url
-from ..news.models import is_call
+from ..news.models import EVENT_TYPES, is_call
 from . import guest as gv
 from .auth import COOKIE, PasswordCheck, SessionSigner
 from .performance import performance
@@ -55,6 +57,25 @@ def _csp(index: Path | None) -> str:
                      for s in re.findall(r"<script>(.*?)</script>", html, re.S))
     return (f"default-src 'self'; script-src 'self'{hashes}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
             "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+
+
+class SharedPoll:
+    """Runs a blocking database read on a worker thread and shares the answer: every push stream asking the same
+    question within `ttl` seconds awaits the same read. N open streams then cost about one read per tick instead of
+    N, and none of it runs on the event loop, where a slow read would stall every request."""
+
+    def __init__(self, ttl: float):
+        self.ttl = ttl
+        self._cache: dict[tuple, tuple[float, asyncio.AbstractEventLoop, asyncio.Future]] = {}
+
+    async def get(self, key: tuple, fn: Callable, *args):
+        loop, now = asyncio.get_running_loop(), time.monotonic()
+        hit = self._cache.get(key)
+        if hit is None or now - hit[0] >= self.ttl or hit[1] is not loop:
+            if len(self._cache) > 512:
+                self._cache = {k: v for k, v in self._cache.items() if now - v[0] < self.ttl}
+            hit = self._cache[key] = (now, loop, asyncio.ensure_future(asyncio.to_thread(fn, *args)))
+        return await asyncio.shield(hit[2])     # one stream leaving doesn't cancel the read for the others
 
 
 @dataclass
@@ -157,13 +178,17 @@ def _news_json(conn: sqlite3.Connection, rows: list[sqlite3.Row], info: SiteInfo
     """News alerts with their affected stocks and linked price alerts (headline/source/link only)."""
     if not rows:
         return []
-    ids = [r["id"] for r in rows]
+    sent_at = {r["id"]: r["created_at"] for r in rows}
+    ids = list(sent_at)
     qs = ",".join("?" * len(ids))
     stocks: dict[int, list] = {}
     for s in conn.execute(f"SELECT {STOCK_COLS} FROM news_alert_stocks WHERE news_alert_id IN ({qs}) ORDER BY id", ids):
         d = dict(s)
         t = info.tickers.get(d["ticker"], {})
-        d.update(name=t.get("name", ""), sector=t.get("sector", ""), called=is_call(d["direction"], d["strength"]))
+        called = is_call(d["direction"], d["strength"], sent_at[d["news_alert_id"]])
+        d.update(name=t.get("name", ""), sector=t.get("sector", ""), called=called)
+        if not called:
+            d["reason"] = None                    # Gemini's reason often says where the price should go, which is a call
         stocks.setdefault(d.pop("news_alert_id"), []).append(d)
     links: dict[int, list] = {}
     for l in conn.execute(f"""SELECT l.news_alert_id, l.price_alert_id, l.minutes_after, a.symbol, a.move, a.ts, a.direction
@@ -262,6 +287,7 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
     guest_rate = guest_rate or gv.RateWindow(120, 60)     # page + live stream, with room to click around
     guest_bad_key = gv.RateWindow(20, 600)                # wrong keys: guessing 192 random bits is pointless, but capped
     guest_slots = gv.StreamSlots()
+    shared = SharedPoll(push_poll_s / 2)                 # push streams share their database reads (see SharedPoll)
     app.state.guest_key = guest_key
 
     def _too_many(wait: float) -> Response:
@@ -342,12 +368,10 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
                 "sectors": sorted({t["sector"] for t in info.tickers.values() if t.get("sector")}),
                 "symbols": sorted(info.tickers),
                 "names": {s: t.get("name") or s for s, t in info.tickers.items()},
-                "event_types": ["results", "guidance", "merger/acquisition", "order/contract win", "rating change",
-                                "regulatory action", "fraud/legal", "management change", "capital raise",
-                                "dividend/buyback"]}
+                "event_types": EVENT_TYPES}
 
     @app.get("/api/alerts")
-    async def alerts(request: Request, symbol: str = "", sector: str = "", direction: str = "",
+    def alerts(request: Request, symbol: str = "", sector: str = "", direction: str = "",
                      q: str = "", before_id: RowId | None = None, limit: int = 50) -> dict:
         authed(request)
         where, args = ["variant = 'filtered'"], []
@@ -383,7 +407,7 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
         return {"items": items, "more": len(rows) > limit}
 
     @app.get("/api/alerts/{alert_id}")
-    async def alert_detail(request: Request, alert_id: RowId) -> dict:
+    def alert_detail(request: Request, alert_id: RowId) -> dict:
         authed(request)
         with db() as conn:
             row = conn.execute(f"SELECT {ALERT_COLS} FROM alerts WHERE id = ?", (alert_id,)).fetchone()
@@ -398,7 +422,7 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
         return a
 
     @app.get("/api/news")
-    async def news_list(request: Request, symbol: str = "", sector: str = "", direction: str = "",
+    def news_list(request: Request, symbol: str = "", sector: str = "", direction: str = "",
                         event_type: str = "", q: str = "", before_id: RowId | None = None, limit: int = 50) -> dict:
         authed(request)
         where, args = ["1=1"], []
@@ -443,7 +467,7 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
         return {"items": items, "more": len(rows) > limit}
 
     @app.get("/api/news/{news_id}")
-    async def news_detail(request: Request, news_id: RowId) -> dict:
+    def news_detail(request: Request, news_id: RowId) -> dict:
         authed(request)
         with db() as conn:
             if not _has_news_tables(conn):
@@ -462,7 +486,7 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
         return n
 
     @app.get("/api/board/results")
-    async def board_results(request: Request, days: int = 7) -> dict:
+    def board_results(request: Request, days: int = 7) -> dict:
         authed(request)
         from .board import results_board
         now_ts = market().get("now_ts") or clock()
@@ -474,7 +498,7 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
         return {"items": items, "expectations_configured": bool((st.get("value") or {}).get("expectations"))}
 
     @app.get("/api/board/actions")
-    async def board_actions(request: Request, days: int = 30) -> dict:
+    def board_actions(request: Request, days: int = 30) -> dict:
         authed(request)
         from .board import actions_board
         now_ts = market().get("now_ts") or clock()
@@ -493,18 +517,18 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
                 "replay": st.get("replay"), "news": st.get("news"), "server_time": clock()}
 
     @app.get("/api/status")
-    async def status(request: Request) -> dict:
+    def status(request: Request) -> dict:
         authed(request)
         return status_payload()
 
     @app.get("/api/results")
-    async def results(request: Request) -> dict:
+    def results(request: Request) -> dict:
         authed(request)
         p = Path(results_path)
         return {"sections": parse_results(p.read_text()) if p.exists() else []}
 
     @app.get("/api/performance")
-    async def how_good(request: Request) -> dict:
+    def how_good(request: Request) -> dict:
         authed(request)
         with db() as conn:
             if not _has_news_tables(conn):
@@ -547,7 +571,10 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
         while True:
             if await request.is_disconnected():
                 return
-            news, price = _new_since(news_last, price_last)
+            n_max, p_max = await shared.get(("ids",), _max_ids)
+            news, price = [], []
+            if n_max > news_last or p_max > price_last:
+                news, price = await shared.get(("new", news_last, price_last), _new_since, news_last, price_last)
             frames = []
             for n in news:
                 news_last = n["id"]
@@ -556,7 +583,7 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
                 price_last = a["id"]
                 frames.append(f"id: n{news_last}:p{price_last}\nevent: alert\ndata: {json.dumps(a)}\n\n")
             if tick % status_every == 0:
-                frames.append(f"event: status\ndata: {json.dumps(status_payload())}\n\n")
+                frames.append(f"event: status\ndata: {json.dumps(await shared.get(('status',), status_payload))}\n\n")
             for f in frames:
                 yield f
                 sent += 1
@@ -573,7 +600,7 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
         authed(request)
         header = request.headers.get("last-event-id") or ""
         m = re.fullmatch(r"n([0-9]{1,18}):p([0-9]{1,18})", header)
-        n_max, p_max = _max_ids()
+        n_max, p_max = await shared.get(("ids",), _max_ids)
         if m:
             news_last, price_last = int(m.group(1)), int(m.group(2))
         elif re.fullmatch(r"[0-9]{1,18}", header):   # older clients sent the price id alone
@@ -591,16 +618,14 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
         return [gv.guest_news(n, prices, now_ts) for n in _news_json(conn, rows, info)]
 
     @app.get("/guest/api/meta")
-    async def guest_meta() -> dict:
+    def guest_meta() -> dict:
         return {"guest": True, "banner": gv.BANNER, "mode": info.mode, "dataset": info.dataset,
                 "index_name": info.index_name, "timezone": info.timezone,
-                "event_types": ["results", "guidance", "merger/acquisition", "order/contract win", "rating change",
-                                "regulatory action", "fraud/legal", "management change", "capital raise",
-                                "dividend/buyback"],
+                "event_types": EVENT_TYPES,
                 "status": gv.guest_status(status_payload())}
 
     @app.get("/guest/api/news")
-    async def guest_news_list(event_type: str = "", before_id: RowId | None = None, limit: int = 50) -> dict:
+    def guest_news_list(event_type: str = "", before_id: RowId | None = None, limit: int = 50) -> dict:
         where, args = ["1=1"], []
         if event_type:
             where.append("event_type = ?")
@@ -617,6 +642,16 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
             items = _guest_news(rows[:limit], conn)
         return {"items": items, "more": len(rows) > limit}
 
+    def _guest_since(news_last: int) -> list[dict]:
+        if not Path(db_path).exists():
+            return []
+        with _connect(db_path) as conn:
+            if not _has_news_tables(conn):
+                return []
+            rows = conn.execute(f"SELECT {NEWS_COLS} FROM news_alerts WHERE id > ? ORDER BY id LIMIT 100",
+                                (news_last,)).fetchall()
+            return _guest_news(rows, conn)
+
     async def guest_stream_events(request: Request, news_last: int, max_events: int | None):
         """`event: news` (sanitised) and a guest status snapshot about every 5 s; no price alerts."""
         sent, tick = 0, 0
@@ -626,16 +661,13 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
             if await request.is_disconnected():
                 return
             frames = []
-            if Path(db_path).exists():
-                with _connect(db_path) as conn:
-                    if _has_news_tables(conn):
-                        rows = conn.execute(f"SELECT {NEWS_COLS} FROM news_alerts WHERE id > ? ORDER BY id LIMIT 100",
-                                            (news_last,)).fetchall()
-                        for n in _guest_news(rows, conn):
-                            news_last = n["id"]
-                            frames.append(f"id: {news_last}\nevent: news\ndata: {json.dumps(n)}\n\n")
+            if (await shared.get(("ids",), _max_ids))[0] > news_last:
+                for n in await shared.get(("guest", news_last), _guest_since, news_last):
+                    news_last = n["id"]
+                    frames.append(f"id: {news_last}\nevent: news\ndata: {json.dumps(n)}\n\n")
             if tick % status_every == 0:
-                frames.append(f"event: status\ndata: {json.dumps(gv.guest_status(status_payload()))}\n\n")
+                status = gv.guest_status(await shared.get(("status",), status_payload))
+                frames.append(f"event: status\ndata: {json.dumps(status)}\n\n")
             for f in frames:
                 yield f
                 sent += 1
@@ -649,7 +681,7 @@ def create_app(*, db_path: str, info: SiteInfo, password: str, prices: PriceSour
     @app.get("/guest/api/stream")
     async def guest_stream(request: Request, max_events: int | None = None):
         header = request.headers.get("last-event-id") or ""
-        news_last = int(header) if re.fullmatch(r"[0-9]{1,18}", header) else _max_ids()[0]
+        news_last = int(header) if re.fullmatch(r"[0-9]{1,18}", header) else (await shared.get(("ids",), _max_ids))[0]
         who = _client(request)
         if not guest_slots.take(who):            # last step before the response, which gives it back
             return _too_many(30)

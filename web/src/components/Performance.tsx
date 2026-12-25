@@ -74,49 +74,53 @@ function NewsCalls({ p, me }: { p: NewsPerformance; me: Me }) {
   const t = p.overall
   const waiting = p.waiting > 0 ? ` ${count(p.waiting)} more ${p.waiting === 1 ? 'is' : 'are'} waiting for a market close.` : ''
   const rows = (g: NewsPerformance['by_event'], label: (k: string) => string) => g.map((x) => ({ ...x, label: label(x.key) }))
-  if (!t.n) return (
-    <section className="perf" aria-labelledby="p-news"><h2 id="p-news">News calls</h2>
-      <p className="page-note">No call has been scored yet. Each is scored once the market has closed on the first day it could be acted on.{waiting}</p></section>
-  )
   return (
     <section className="perf" aria-labelledby="p-news">
       <h2 id="p-news">News calls</h2>
-      <Headline rate={whole(t.right / t.n)}>of our news calls were right: {count(t.right)} of {count(t.n)}. <b>{verdict(t, p.days)}</b></Headline>
-      <Scale t={t} />
-      <p className="page-note">Only high-impact news gets an up or down call. Medium and low did no better than a coin flip, so we stopped calling them
-        on {day(p.since.day)}. High impact was picked for doing best up to then, so the real test is the calls since: {p.since.n
-          ? `${count(p.since.right)} of ${count(p.since.n)} right so far` : 'none scored yet'}.</p>
-      <p className="page-note">When we say up, the stock has to do better than {me.index_name} from the alert to the close; when we say down, worse. The
-        shaded part is where the true rate probably lies: more calls will narrow it. Counted over {p.days} trading day{p.days === 1 ? '' : 's'}
-        , {span(`${p.first_day} ${p.last_day}`)}.{p.repeats > 0 ? ` ${count(p.repeats)} repeat${p.repeats === 1 ? '' : 's'} of a story already counted ${p.repeats === 1 ? 'is' : 'are'} left out.` : ''}{waiting}</p>
+      {t.n > 0 ? <>
+        <Headline rate={whole(t.right / t.n)}>of our high-impact calls were right: {count(t.right)} of {count(t.n)}. <b>We picked high impact because
+          it did best here, so this alone proves nothing.</b></Headline>
+        <Scale t={t} />
+      </> : <p className="page-note">No high-impact call has been scored yet. Each is scored once the market has closed on the first day it could be acted
+        on.{waiting}</p>}
+      <p className="page-note">Only high-impact news gets an up or down call. {p.before.n > 0 && `Until ${day(p.since.day)} every impact got one, and ${
+        whole(p.before.right / p.before.n)} of those ${count(p.before.n)} calls were right. `}The real test is the calls since {day(p.since.day)}: {p.since.n
+          ? <>{count(p.since.right)} of {count(p.since.n)} right so far. <b>{verdict(p.since, p.since.days)}</b></> : 'none scored yet.'}</p>
+      {t.n > 0 && <p className="page-note">When we say up, the stock has to do better than {me.index_name} from the alert to the close; when we say down,
+        worse. The shaded part is where the true rate probably lies: more calls will narrow it. Counted over {p.days} trading day{p.days === 1 ? '' : 's'}
+        , {span(`${p.first_day} ${p.last_day}`)}.{p.repeats > 0 ? ` ${count(p.repeats)} repeat${p.repeats === 1 ? '' : 's'} of a story already counted ${p.repeats === 1 ? 'is' : 'are'} left out.` : ''}{waiting}</p>}
 
-      <div className="perf-split">
-        <div>
-          <h3>By impact</h3>
-          <Bars coin rows={[...p.by_strength].sort((a, b) => IMPACT.indexOf(a.key) - IMPACT.indexOf(b.key))
-            .map((x) => ({ ...x, label: `${eventLabel(x.key)}${x.called ? '' : ', not called'}` }))} />
-          <h3>High impact, by how long you wait</h3>
-          <Bars coin rows={rows(p.by_time, (k) => WHEN[k])} />
+      {p.by_strength.length > 0 && <>
+        <div className="perf-split">
+          <div>
+            <h3>By impact</h3>
+            <Bars coin rows={[...p.by_strength].sort((a, b) => IMPACT.indexOf(a.key) - IMPACT.indexOf(b.key))
+              .map((x) => ({ ...x, label: `${eventLabel(x.key)}${x.called ? '' : ', no longer called'}` }))} />
+            {t.n > 0 && <><h3>High impact, by how long you wait</h3>
+              <Bars coin rows={rows(p.by_time, (k) => WHEN[k])} /></>}
+          </div>
+          {t.n > 0 && <div>
+            <h3>High impact, by kind of news</h3>
+            <Bars coin rows={rows(p.by_event, eventLabel)} />
+          </div>}
         </div>
-        <div>
-          <h3>High impact, by kind of news</h3>
-          <Bars coin rows={rows(p.by_event, eventLabel)} />
-        </div>
-      </div>
-      <p className="muted">The mark in each bar is a coin flip. Grey bars have fewer than {FEW} calls, too few to mean anything.</p>
+        <p className="muted">The mark in each bar is a coin flip. Grey bars have fewer than {FEW} calls, too few to mean anything.</p>
+      </>}
 
-      <h3>The latest scored calls</h3>
-      <ul className="judged">
-        {p.latest.map((c) => (
-          <li key={`${c.id}-${c.ticker}`}>
-            <span className={`verdict${c.right ? '' : ' is-wrong'}`}>
-              <svg viewBox="0 0 12 12" aria-hidden="true"><path d={c.right ? 'm2 6.5 2.7 2.7L10 3.5' : 'm3 3 6 6m0-6-6 6'} /></svg>{c.right ? 'Right' : 'Wrong'}</span>
-            <span className="who"><Link to={`/news/${c.id}`} className="stretched">{c.ticker}</Link> <span>{companyName(c.name, c.ticker)}</span></span>
-            <span className="judged-why">{eventLabel(c.event_type)}. We said {c.direction}; it {c.move > 0 ? 'beat' : 'trailed'} {me.index_name} by {Math.abs(c.move * 100).toFixed(2)}%.</span>
-            <time className="num muted">{fmtDay(c.created_at, me.timezone)}</time>
-          </li>
-        ))}
-      </ul>
+      {p.latest.length > 0 && <>
+        <h3>The latest scored calls</h3>
+        <ul className="judged">
+          {p.latest.map((c) => (
+            <li key={`${c.id}-${c.ticker}`}>
+              <span className={`verdict${c.right ? '' : ' is-wrong'}`}>
+                <svg viewBox="0 0 12 12" aria-hidden="true"><path d={c.right ? 'm2 6.5 2.7 2.7L10 3.5' : 'm3 3 6 6m0-6-6 6'} /></svg>{c.right ? 'Right' : 'Wrong'}</span>
+              <span className="who"><Link to={`/news/${c.id}`} className="stretched">{c.ticker}</Link> <span>{companyName(c.name, c.ticker)}</span></span>
+              <span className="judged-why">{eventLabel(c.event_type)}. We said {c.direction}; it {c.move > 0 ? 'beat' : 'trailed'} {me.index_name} by {Math.abs(c.move * 100).toFixed(2)}%.</span>
+              <time className="num muted">{fmtDay(c.created_at, me.timezone)}</time>
+            </li>
+          ))}
+        </ul>
+      </>}
     </section>
   )
 }

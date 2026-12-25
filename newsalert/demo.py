@@ -23,7 +23,7 @@ from typing import Awaitable, Callable
 from zoneinfo import ZoneInfo
 
 from .signals import Engine, Params
-from .store import Store
+from .store import Store, read_prices
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +37,7 @@ class DemoDriver:
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
                  clock: Callable[[], float] = time.time):
         self.history = Store(history_db)
+        self.history_db = history_db
         for suffix in ("", "-wal", "-shm"):   # the demo database is scratch, rebuilt each start
             Path(demo_db + suffix).unlink(missing_ok=True)
         self.out = Store(demo_db)
@@ -238,4 +239,5 @@ class DemoDriver:
     def prices(self, symbol: str, start: int, end: int) -> list[tuple[int, float]]:
         if self.sim_ts is not None:
             end = min(end, self.sim_ts)   # never show "future" prices during the replay
-        return self.history.prices_between("bars", symbol, start - 1, end, self.session)
+        # own read-only connection: web requests call this from worker threads while run() reads self.history
+        return read_prices(self.history_db, "bars", symbol, start - 1, end, self.session)

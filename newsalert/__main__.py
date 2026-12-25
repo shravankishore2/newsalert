@@ -19,7 +19,7 @@ from .config import Secrets, Ticker, load_config, load_secrets, load_tickers
 from .market import IST, MarketCalendar
 from .ratelimit import RateLimiter
 from .signals import Engine, Params
-from .store import Store
+from .store import Store, read_prices
 
 log = logging.getLogger("newsalert")
 
@@ -108,16 +108,45 @@ async def cmd_news(args, cfg) -> int:
     return 0
 
 
+MIN_KEEP_DAYS = 60      # the results board looks back this far
+
+
 def cmd_evaluate_news(args, cfg) -> int:
     """Event study for news alerts whose session has closed; rewrites the news section of RESULTS.md."""
     from .news.evaluate import evaluate_pending, render_news_results
     from .replay import write_results
+    keep_days = cfg.get("quotes_keep_days") or 0
+    if 0 < keep_days < MIN_KEEP_DAYS:
+        raise SystemExit(f"quotes_keep_days must be 0 (keep everything) or at least {MIN_KEEP_DAYS}")
     store = Store(cfg["db_path"])
     n = evaluate_pending(store, MarketCalendar.from_config(cfg["market"]),
                          lambda s, a, b: store.prices_between("quotes", s, a, b), cfg["index"]["symbol"])
     write_results(args.out, "news", render_news_results(store, generated=datetime.now(timezone.utc),
                                                         min_n=args.min_sample))
     print(f"evaluated {n} affected-stock rows; updated news section of {args.out}")
+    if keep_days:       # last, so nothing is deleted before it could be scored
+        print(f"deleted {store.prune_quotes(time.time() - keep_days * 86400):,} live prices older than {keep_days} days")
+    return 0
+
+
+def cmd_cluster_prices(args, cfg) -> int:
+    """One-off: store quotes/bars in (symbol, ts) order. Holds the write lock while it copies, so it refuses to run
+    during the session; stop newsalert-news first (or let it retry: it survives a locked database)."""
+    if MarketCalendar.from_config(cfg["market"]).is_open(datetime.now(timezone.utc)) and not args.force:
+        print("the market is open: run this after the close (or pass --force)", file=sys.stderr)
+        return 1
+    store = Store(args.db or cfg["db_path"])
+    for table in ("quotes", "bars"):
+        state = store.clustered(table)
+        if state is None:
+            continue
+        if state:
+            print(f"{table}: already in (symbol, ts) order")
+            continue
+        t0 = time.monotonic()
+        n = store.cluster_prices(table)
+        print(f"{table}: {n:,} rows rewritten in (symbol, ts) order in {time.monotonic() - t0:.0f}s")
+    store.close()
     return 0
 
 
@@ -264,6 +293,10 @@ def _alert_params(cfg: dict) -> dict:
 
 
 def _password(sec: Secrets, allow_generated: bool) -> str:
+    # The demo can have a password of its own: it counts wrong guesses separately, so sharing the live password
+    # gives someone guessing twice the tries.
+    if allow_generated and sec.demo_password:
+        return sec.demo_password
     if sec.dashboard_password:
         return sec.dashboard_password
     if not allow_generated:
@@ -272,6 +305,30 @@ def _password(sec: Secrets, allow_generated: bool) -> str:
     pw = _s.token_urlsafe(9)
     print(f"DASHBOARD_PASSWORD not set; this demo run's password is: {pw}", flush=True)
     return pw
+
+
+def _token_from_cache(path: str, auto_refresh: bool) -> dict | None:
+    """Before live mode has run, the cached Dhan token's expiry for the status bar (never the token itself). None
+    if the cache is missing or damaged: a bad file must not break /api/status, and every push stream with it."""
+    import json as _json
+    try:
+        p = Path(path)
+        exp = datetime.fromisoformat(_json.loads(p.read_text())["expiry"])
+        valid, updated = exp > datetime.now(timezone.utc), p.stat().st_mtime
+    except (OSError, ValueError, KeyError, TypeError):      # unreadable, not JSON, no expiry, a date without a zone
+        return None
+    return {"value": {"state": "valid" if valid else "missing", "expires_at": exp.isoformat(),
+                      "auto_refresh": auto_refresh, "error": None}, "updated_at": updated}
+
+
+def _session_secret(sec: Secrets) -> bytes | None:
+    """DASHBOARD_SECRET signs login cookies, so a restart doesn't log the owner out. Unset: a key per process."""
+    if not sec.dashboard_secret:
+        return None
+    if len(sec.dashboard_secret) < 32:
+        raise SystemExit("DASHBOARD_SECRET must be at least 32 characters "
+                         "(python -c 'import secrets; print(secrets.token_hex(32))')")
+    return sec.dashboard_secret.encode()
 
 
 def _serve(app, cfg: dict, args) -> int:
@@ -296,7 +353,6 @@ def cmd_serve(args, cfg) -> int:
     info = SiteInfo(mode="live", dataset="NSE Nifty 500 (live Dhan LTP)", index_name=cfg["index"]["name"],
                     index_symbol=cfg["index"]["symbol"], currency="₹", timezone=cfg["market"]["timezone"],
                     tickers=_ticker_info(cfg["tickers_file"], "industry"), params=_alert_params(cfg))
-    quotes = Store(cfg["db_path"])
 
     def market() -> dict:
         now = datetime.now(timezone.utc)
@@ -305,21 +361,12 @@ def cmd_serve(args, cfg) -> int:
                 "next_open": nxt.isoformat() if nxt > now else None, "timezone": cfg["market"]["timezone"]}
 
     def token_from_cache() -> dict | None:
-        """Before live mode has run, report the cached token's expiry (never the token itself)."""
-        import json as _json
-        try:
-            d = _json.loads(Path(cfg["token_cache_path"]).read_text())
-        except (OSError, ValueError):
-            return None
-        exp = datetime.fromisoformat(d["expiry"])
-        return {"value": {"state": "valid" if exp > datetime.now(timezone.utc) else "missing",
-                          "expires_at": exp.isoformat(),
-                          "auto_refresh": bool(sec.dhan_pin and sec.dhan_totp_secret), "error": None},
-                "updated_at": Path(cfg["token_cache_path"]).stat().st_mtime}
+        return _token_from_cache(cfg["token_cache_path"], bool(sec.dhan_pin and sec.dhan_totp_secret))
 
     app = create_app(db_path=cfg["db_path"], info=info, password=_password(sec, False), token_fallback=token_from_cache,
-                     calendar=cal,
-                     prices=lambda s, a, b: quotes.prices_between("quotes", s, a - 1, b), market=market,
+                     calendar=cal, secret=_session_secret(sec),
+                     # own read-only connection per call: the server reads the database from several threads
+                     prices=lambda s, a, b: read_prices(cfg["db_path"], "quotes", s, a - 1, b), market=market,
                      push_poll_s=cfg["dashboard"]["push_poll_s"], session_hours=cfg["dashboard"]["session_hours"],
                      guest_key_file=cfg["dashboard"].get("guest_key_file"))
     return _serve(app, cfg, args)
@@ -476,6 +523,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("evaluate-news", help="event study for news alerts; updates docs/RESULTS.md")
     p.add_argument("--out", default="docs/RESULTS.md")
     p.add_argument("--min-sample", type=int, default=30)
+    p = sub.add_parser("cluster-prices", help="one-off: store quotes/bars by stock and time, for fast price reads")
+    p.add_argument("--db", help="database file (default: db_path from config.yaml)")
+    p.add_argument("--force", action="store_true", help="run even while the market is open")
     p = sub.add_parser("is-trading-window", help="exit 0 on an NSE trading day before --until (for systemd)")
     p.add_argument("--until", default="15:35")
     p = sub.add_parser("serve", help="dashboard over live data (run `live` alongside)")
@@ -512,6 +562,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_replay(args, cfg)
     if args.cmd == "is-trading-window":
         return cmd_is_trading_window(args, cfg)
+    if args.cmd == "cluster-prices":
+        return cmd_cluster_prices(args, cfg)
     if args.cmd == "evaluate-news":
         return cmd_evaluate_news(args, cfg)
     if args.cmd == "serve":

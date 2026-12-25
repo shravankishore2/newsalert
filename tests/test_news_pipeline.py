@@ -213,6 +213,24 @@ async def test_invalid_json_retried_once_then_unclassified():
     assert st == {a: "classified", b: "unclassified"} and len(s.gemini_calls) == 3
 
 
+async def test_outage_on_a_retry_keeps_the_batch_results():
+    """A 503 on the one-item retry used to throw the whole batch away, after its requests had counted against the cap."""
+    s, c = Server(), Clock()
+    s.feeds[NSE_URL] = nse_xml([])
+    s.feeds[BL_URL] = bl_xml([("Alpha news", "x", rfc(NOW - 60)), ("Beta news", "y", rfc(NOW - 60))])
+    store, http, svc = make(s, c)
+    async with http:
+        for f in svc.feeds:
+            await svc.poll_feed(f)
+        a, b = [r[0] for r in store.conn.execute("SELECT id FROM news_items ORDER BY published_at DESC, id DESC")]
+        s.gemini_replies = [(200, {"items": [item_json(a)]}),                   # batch: b missing
+                            (503, {"error": {"status": "UNAVAILABLE"}})]        # b retried alone: outage
+        await svc.classify_pending()
+    st = dict(store.conn.execute("SELECT id, status FROM news_items").fetchall())
+    assert st == {a: "classified", b: "pending"} and len(s.gemini_calls) == 2
+    assert store.conn.execute("SELECT COUNT(*) FROM news_alerts").fetchone()[0] == 1
+
+
 async def test_never_classified_twice_cache_and_status():
     s, c = Server(), Clock()
     s.feeds[NSE_URL] = nse_xml([])
@@ -278,6 +296,50 @@ async def test_conditional_get_uses_etag():
         await svc.poll_feed(svc.feeds[0])
     assert s.feed_calls[0][1] is None and s.feed_calls[1][1] is not None
     assert svc.feeds[0].health["ok"] and svc.feeds[0].health["new"] == 0
+
+
+async def test_error_halfway_through_a_feed_stores_none_of_it_and_fetches_it_again():
+    """An error after some items were saved used to leave them in an open transaction that the next status write
+    committed; and the feed's new ETag meant it answered 304 from then on, so the rest never came."""
+    s, c = Server(), Clock()
+    pub = datetime.fromtimestamp(NOW - 120, IST).strftime("%d-%b-%Y %H:%M:%S")
+    s.feeds[NSE_URL] = nse_xml([("ALPHA", "Alpha Industries Limited", "Bagging/Receiving of orders/contracts", pub),
+                                ("BETA", "Beta Steel Limited", "Bagging/Receiving of orders/contracts", pub)])
+    s.feeds[BL_URL] = bl_xml([])
+    store, http, svc = make(s, c)
+    real, calls = svc._alert, []
+
+    def flaky(item_id):
+        calls.append(item_id)
+        if len(calls) == 2:
+            raise RuntimeError("boom")
+        return real(item_id)
+
+    svc._alert = flaky
+    count = lambda table: store.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+    async with http:
+        await svc.run(max_polls=1)                   # caught and shown on the dashboard; the service keeps going
+        assert "boom" in svc.last_error and count("news_items") == 0 and count("news_alerts") == 0
+        await svc.run(max_polls=1)
+    assert count("news_items") == 2 and count("news_alerts") == 2
+    assert s.feed_calls[1] == (NSE_URL, None)        # fetched in full again: no ETag kept from the failed poll
+
+
+async def test_a_cached_answer_that_no_longer_validates_does_not_stop_classification():
+    s, c = Server(), Clock()
+    s.feeds[NSE_URL] = nse_xml([])
+    s.feeds[BL_URL] = bl_xml([("Alpha news", "x", rfc(NOW - 60))])
+    store, http, svc = make(s, c)
+    async with http:
+        await svc.poll_feed(svc.feeds[1])
+        iid, h = store.conn.execute("SELECT id, content_hash FROM news_items").fetchone()
+        store.conn.execute("INSERT INTO classification_cache VALUES (?,?,?,?,?)",
+                           (h, '{"event_type": "BOGUS"}', "[]", "old-model", NOW))
+        store.conn.commit()
+        s.gemini_replies = [(200, {"items": [item_json(iid)]})]
+        await svc.classify_pending()
+    assert store.conn.execute("SELECT status FROM news_items").fetchone()[0] == "classified" and len(s.gemini_calls) == 1
+    assert "BOGUS" not in store.conn.execute("SELECT classification FROM classification_cache").fetchone()[0]
 
 
 def test_classification_schema_rejects_bad_values():
@@ -358,8 +420,14 @@ def test_results_section_marks_small_samples_and_reports_latency():
         store.conn.execute("INSERT INTO news_alert_stocks (news_alert_id, ticker, relation, direction, abn_15m, evaluated_at) "
                            "VALUES (?, ?, 'direct', 'up', ?, ?)", (i + 1, ticker, 0.01 if i < 2 else -0.01, NOW))
     text = render_news_results(store, generated=datetime(2026, 9, 28))
-    assert "| All directional calls | +15 min | 3 | 66.7%" in text and "**too few**" in text
-    assert "1 repeats left out" in text
+    assert "| Every impact, as called until 19 December 2026 | +15 min | 3 | 66.7%" in text and "**too few**" in text
+    assert "0 high-impact repeats left out" in text
+    assert "no evaluated alerts yet" not in text          # there are some, just none of high impact
+    assert "no evaluated alerts yet" in render_news_results(Store(":memory:"), generated=datetime(2026, 9, 28))
+    store.conn.execute("UPDATE news_alert_stocks SET strength = CASE news_alert_id WHEN 1 THEN 'low' WHEN 4 THEN 'medium' ELSE 'high' END")
+    text = render_news_results(store, generated=datetime(2026, 9, 28))
+    assert "| High impact, the only calls we make now | +15 min | 2 | 50.0%" in text      # the same count as the performance page
+    assert "| Medium | +15 min | 1 | 0.0%" in text and "| Low | +15 min | 1 | 100.0%" in text   # one doesn't hide the other
     assert "| businessline | 4 | 4.0 min | 4.0 min |" in text
     assert "next session open" in text or "next open" in text
 

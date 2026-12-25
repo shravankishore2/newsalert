@@ -2,6 +2,8 @@
 
 tickers_file: tickers.csv          # Nifty 500 constituents with Dhan security IDs
 db_path: data/alerts.db            # live alerts, live quotes
+quotes_keep_days: 120              # evaluate-news deletes live prices older than this (alerts, news and scores
+                                   # are kept; only their price charts go). 0 keeps everything
 history_db_path: data/history.db   # Dhan 1-minute bars for replay
 token_cache_path: data/dhan_token.json   # gitignored, mode 600
 
@@ -42,6 +44,27 @@ market:
       - 2026-11-10   # Diwali-Balipratipada
       - 2026-11-24   # Prakash Gurpurb Sri Guru Nanak Dev
       - 2026-12-25   # Christmas
+    # NSE circular NSE/CMTR/78111 (22 Dec 2026), "Trading holidays for the calendar year 2027", CM segment.
+    2027:
+      - 2027-01-26   # Republic Day
+      - 2027-03-06   # Mahashivratri (Saturday)
+      - 2027-03-10   # Id-Ul-Fitr (Ramadan Eid)
+      - 2027-03-22   # Holi
+      - 2027-03-26   # Good Friday
+      - 2027-04-14   # Dr. Baba Saheb Ambedkar Jayanti
+      - 2027-04-15   # Shri Ram Navami
+      - 2027-04-19   # Shri Mahavir Jayanti
+      - 2027-05-01   # Maharashtra Day (Saturday)
+      - 2027-05-17   # Bakri Id
+      - 2027-06-16   # Muharram
+      - 2027-08-15   # Independence Day (Sunday)
+      - 2027-09-04   # Ganesh Chaturthi (Saturday)
+      - 2027-10-02   # Mahatma Gandhi Jayanti (Saturday)
+      - 2027-10-09   # Dussehra (Saturday)
+      - 2027-10-29   # Diwali Laxmi Pujan (Muhurat session, timings not yet notified, not modelled)
+      - 2027-10-30   # Diwali-Balipratipada (Saturday)
+      - 2027-11-14   # Prakash Gurpurb Sri Guru Nanak Dev (Sunday)
+      - 2027-12-25   # Christmas (Saturday)
 
 dhan:
   base_url: https://api.dhan.co/v2

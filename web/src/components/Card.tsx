@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import type { Tone } from '../news'
-import { companyName } from '../news'
+import { callOf, companyName } from '../news'
 import { Mark, Signal } from './Bits'
 
 type Stock = { ticker: string; name?: string; relation: string; direction: 'up' | 'down' | null; strength: 'low' | 'medium' | 'high' | null; called: boolean }
@@ -14,7 +14,8 @@ export default function Card({ time, stock, title, summary, others = [], moves, 
   note?: ReactNode; source: ReactNode; quiet?: boolean; fresh?: boolean; children?: ReactNode
 }) {
   const name = stock ? companyName(stock.name, stock.ticker) : ''
-  const hidden = others.length - MAX_OTHERS
+  const also = [...others].sort((a, b) => callOf(b) - callOf(a))       // a stock with a call is never the one left out
+  const hidden = also.length - MAX_OTHERS
   return (
     <article className={`card${quiet ? ' quiet' : ''}${fresh ? ' fresh' : ''}`}>
       <div className="card-top">
@@ -26,8 +27,9 @@ export default function Card({ time, stock, title, summary, others = [], moves, 
       {moves && <p className="moves">{moves}</p>}
       {note && <p className="note">{note}</p>}
       {others.length > 0 && (
-        <p className="also">Also {others.slice(0, MAX_OTHERS).map((s) => (
-          <span key={`${s.ticker}-${s.relation}`} title={s.relation}>{s.called && <Mark tone={toneOf(s.direction)} />}{s.ticker}</span>
+        <p className="also">Also {also.slice(0, MAX_OTHERS).map((s) => (
+          <span key={`${s.ticker}-${s.relation}`} title={`${s.relation}${s.called ? `, expected ${s.direction}` : ''}`}>
+            {s.called && <Mark tone={toneOf(s.direction)} />}{s.ticker}{s.called && <span className="sr-only">, expected {s.direction}</span>}</span>
         ))}{hidden > 0 && `and ${hidden} more`}</p>
       )}
       <div className="card-foot">

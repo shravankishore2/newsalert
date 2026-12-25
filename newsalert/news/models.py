@@ -3,9 +3,12 @@ that doesn't validate is retried once and then stored as unclassified."""
 
 from __future__ import annotations
 
+from datetime import datetime
 from enum import Enum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from ..market import IST
 
 
 class EventType(str, Enum):
@@ -20,6 +23,10 @@ class EventType(str, Enum):
     capital_raise = "capital raise"
     dividend_buyback = "dividend/buyback"
     other = "other"
+
+
+# What the filters offer: every event type except "other", which never raises an alert.
+EVENT_TYPES = [e.value for e in EventType if e is not EventType.other]
 
 
 class Relation(str, Enum):
@@ -43,12 +50,17 @@ class Strength(str, Enum):
 
 # Only high-impact news gets an up or down call. Over the first 51 trading days (28 Sep to 18 Dec 2026) medium and low
 # did no better than a coin flip. They are still stored and scored, so the rule can be checked again.
+# No rule for NSE filings gives "high" (rules.py), so only headlines Gemini reads can be called.
 CALLED_STRENGTHS = frozenset({"high"})
-CALLED_SINCE = "2026-12-19"          # before this day every impact was called
+CALLED_SINCE = datetime(2026, 12, 19, 21, 48, tzinfo=IST)      # when the site switched; until then every impact was called
 
 
-def is_call(direction: str | None, strength: str | None) -> bool:
-    return direction in ("up", "down") and strength in CALLED_STRENGTHS
+def is_call(direction: str | None, strength: str | None, sent_at: float | None = None) -> bool:
+    """Whether news like this gets an up or down call. With `sent_at` (epoch seconds): whether an alert sent then did,
+    by the rule in force at the time, so that old calls stay on the record."""
+    if direction not in ("up", "down"):
+        return False
+    return strength in CALLED_STRENGTHS or (sent_at is not None and sent_at < CALLED_SINCE.timestamp())
 
 
 class AffectedStock(BaseModel):

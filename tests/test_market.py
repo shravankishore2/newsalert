@@ -64,3 +64,18 @@ def test_trading_window_for_systemd(monkeypatch):
     assert _run_window(monkeypatch, ist(2026, 9, 28, 15, 36)) == 1    # after the cutoff
     assert _run_window(monkeypatch, ist(2026, 10, 2, 9, 10)) == 1     # Gandhi Jayanti holiday
     assert _run_window(monkeypatch, ist(2026, 10, 3, 9, 10)) == 1     # Saturday
+
+
+def test_2027_holidays_from_nse_circular():
+    # NSE/CMTR/78111: ten weekday holidays; Republic Day is the first a missing list would have got wrong
+    weekday = sorted(d for d in CAL.holidays if d.year == 2027 and d.weekday() < 5)
+    assert len(weekday) == 10 and weekday[0] == date(2027, 1, 26) and weekday[-1] == date(2027, 10, 29)
+    assert CAL.next_open(ist(2027, 1, 25, 16, 0)) == ist(2027, 1, 27, 9, 15)
+
+
+def test_next_years_holidays_are_configured_from_december():
+    """Without next year's list every NSE holiday counts as a trading day: the monitor runs, the dashboard says the
+    market is open and news gets scored from a closed day. NSE publishes the list in December."""
+    today = datetime.now(IST).date()
+    need = today.year + 1 if today.month == 12 else today.year
+    assert need in CAL.years, f"add NSE's {need} trading holidays to config.yaml (market.holidays)"

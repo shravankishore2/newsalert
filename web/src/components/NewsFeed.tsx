@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, fmtTime, type Alert, type Me, type NewsAlert, type NewsStock } from '../api'
 import { moveShelf, newsShelf } from '../details'
-import { columnOf, companyName, eventLabel, primaryStock, SORTS, strengthOf, threadNews, titleOf, type Sort, type Thread } from '../news'
-import { Move } from './Bits'
+import { columnOf, companyName, eventLabel, leadOf, primaryStock, rankOf, SORTS, threadNews, titleOf, type Sort, type Thread } from '../news'
+import { Mark, Move } from './Bits'
 import Card from './Card'
 import Columns, { type Row } from './Columns'
 import Feed from './Feed'
@@ -51,12 +51,12 @@ function outcome(s: NewsStock | undefined): [string, number] | null {
 
 function NewsCard({ thread, me, fresh }: { thread: Thread; me: Me; fresh: boolean }) {
   const [open, setOpen] = useState(false)
-  const n = thread.items[0]
+  const n = leadOf(thread)
   const tz = me.timezone
   const p = primaryStock(n)
   const quiet = columnOf(n) === 'neu'
   const done = outcome(p)
-  const older = thread.items.length - 1
+  const rest = thread.items.filter((t) => t !== n)
   const moves = [
     ...(done && !quiet ? [<span key="o"><Move v={done[1]} /> vs {me.index_name} {done[0]}</span>] : []),
     ...n.linked_price_alerts.map((x) => <span key={x.id}><Move v={x.move} /> move {Math.round(x.minutes_after)} min later</span>),
@@ -67,15 +67,16 @@ function NewsCard({ thread, me, fresh }: { thread: Thread; me: Me; fresh: boolea
       summary={quiet ? null : n.summary ?? (n.classifier === 'gemini' ? p?.reason : null)}
       others={n.stocks.filter((s) => s.ticker !== p?.ticker)} moves={moves.length ? moves : null}
       source={n.source === 'nse' ? 'NSE filing' : 'BusinessLine'}>
-      {older > 0 && (
+      {rest.length > 0 && (
         <div className="thread above">
           <button type="button" className="text-btn" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-            {open ? 'Hide' : 'Show'} {older} earlier update{older > 1 ? 's' : ''}
+            {open ? 'Hide' : 'Show'} {rest.length} other update{rest.length > 1 ? 's' : ''}
           </button>
           {open && (
             <ol>
-              {thread.items.slice(1).map((t) => (
-                <li key={t.id}><time className="num">{fmtTime(t.created_at, tz)}</time> <Link to={`/news/${t.id}`}>{titleOf(t)}</Link></li>
+              {rest.map((t) => (
+                <li key={t.id}><time className="num">{fmtTime(t.created_at, tz)}</time> {primaryStock(t)?.called && <><Mark tone={columnOf(t)} />
+                  <span className="sr-only">Expected {primaryStock(t)?.direction}: </span></>}<Link to={`/news/${t.id}`}>{titleOf(t)}</Link></li>
               ))}
             </ol>
           )}
@@ -142,10 +143,11 @@ export default function NewsFeed({ me, pushedNews, pushedPrice }: { me: Me; push
     const seenN = new Set<number>(), seenP = new Set<number>()
     const allNews: NewsAlert[] = []
     for (const n of [...liveNews, ...news]) if (!seenN.has(n.id)) { seenN.add(n.id); allNews.push(n) }
-    const out: Row[] = threadNews(allNews).map((th) => ({
-      key: th.key, t: th.items[0].created_at, tone: columnOf(th.items[0]), alerts: th.items.length,
-      strength: strengthOf(primaryStock(th.items[0])?.strength), node: <NewsCard thread={th} me={me} fresh={th.items.some((x) => freshIds.has(x.id))} />,
-    }))
+    const out: Row[] = threadNews(allNews).map((th) => {
+      const n = leadOf(th)
+      return { key: th.key, t: n.created_at, tone: columnOf(n), alerts: th.items.length, strength: rankOf(n),
+        node: <NewsCard thread={th} me={me} fresh={th.items.some((x) => freshIds.has(x.id))} /> }
+    })
     for (const a of [...livePrice, ...price]) if (!seenP.has(a.id)) {
       seenP.add(a.id)
       out.push({ key: `p${a.id}`, t: a.ts, tone: a.direction > 0 ? 'pos' : 'neg', alerts: 0, strength: 0, node: <PriceCard a={a} me={me} /> })
@@ -197,7 +199,7 @@ export default function NewsFeed({ me, pushedNews, pushedPrice }: { me: Me; push
         : !loading && rows.length === 0 ? (
           <p className="empty">{active ? 'No alerts match this search.'
             : 'No news alerts yet. They appear here as soon as a filing or headline is classified.'}</p>
-        ) : <Columns rows={rows} tz={me.timezone} loading={loading} sort={sort} />}
+        ) : <Columns rows={rows} tz={me.timezone} loading={loading} sort={sort} moves={layer === 'both' && !filters.event_type} />}
       {more && <div className="more"><button className="btn" onClick={loadMore}>Load older alerts</button></div>}
     </>
   )

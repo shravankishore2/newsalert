@@ -14,6 +14,7 @@ Metrics
 from __future__ import annotations
 
 import math
+import os
 import time
 import uuid
 from dataclasses import dataclass
@@ -252,4 +253,7 @@ def write_results(path: str | Path, key: str, section: str) -> None:
         # new sections go right after the header, above older ones
         first = text.find("<!-- results:")
         text = (text[:first] + block + "\n\n" + text[first:]) if first >= 0 else text.rstrip() + "\n\n" + block + "\n"
-    p.write_text(text)
+    # write a copy and swap it in, so the dashboard (which reads this file) never sees half of it
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+    tmp.write_text(text)
+    os.replace(tmp, p)

@@ -1,6 +1,7 @@
 import type { NewsAlert } from './api'
 
-type Threadable = { id: number; created_at: number; event_type: string; stocks: { ticker: string; relation: string }[] }
+type Impact = 'low' | 'medium' | 'high' | null
+type Threadable = { id: number; created_at: number; event_type: string; stocks: { ticker: string; relation: string; strength: Impact; called: boolean }[] }
 export type Tone = 'pos' | 'neg' | 'neu'
 
 /** The company the news is about: first direct stock, else the first affected stock. */
@@ -36,6 +37,22 @@ export function threadNews<T extends Threadable>(news: T[]): Thread<T>[] {
   return out
 }
 
+/** How strong the call on a stock is, 1 to 3; 0 for no call. */
+export const callOf = (s: { strength: Impact; called: boolean }) => (s.called ? strengthOf(s.strength) : 0)
+
+/** An alert's strongest call. One on its headline company counts for more than the same on another stock. */
+function strongestCall(n: Threadable) {
+  const p = primaryStock(n)
+  return Math.max(0, ...n.stocks.map((s) => callOf(s) - (s === p ? 0 : 0.5)))
+}
+
+/** The alert a thread shows: the newest, unless an earlier one made a stronger call. A follow-up never hides a call. */
+export const leadOf = <T extends Threadable>(th: Thread<T>): T =>
+  th.items.reduce((best, n) => (strongestCall(n) > strongestCall(best) ? n : best))
+
+/** Where an alert goes under "Strongest first": by impact, or by a call on another stock if that is stronger. */
+export const rankOf = (n: Threadable) => Math.max(strengthOf(primaryStock(n)?.strength), strongestCall(n))
+
 // --- wording ---------------------------------------------------------------------------
 
 const EVENT: Record<string, string> = {
@@ -70,4 +87,4 @@ export function titleOf(n: NewsAlert): string {
 
 export type Sort = 'new' | 'strong'
 export const SORTS: { value: Sort; label: string }[] = [{ value: 'new', label: 'Newest first' }, { value: 'strong', label: 'Strongest first' }]
-export const strengthOf = (s: 'low' | 'medium' | 'high' | null | undefined) => (s ? { low: 1, medium: 2, high: 3 }[s] : 0)
+export const strengthOf = (s: Impact | undefined) => (s ? { low: 1, medium: 2, high: 3 }[s] : 0)

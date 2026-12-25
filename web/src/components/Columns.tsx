@@ -9,9 +9,14 @@ import { Mark } from './Bits'
 export type Row = { key: string; t: number; tone: Tone; alerts: number; strength: number; node: ReactNode }
 const TITLES: Record<Tone, string> = { pos: 'Positive', neg: 'Negative', neu: 'Neutral' }
 const NOTES: Record<Tone, string> = {
-  pos: 'Good news for the company. Only high impact gets an up call.',
-  neg: 'Bad news for the company. Only high impact gets a down call.',
-  neu: 'News that’s neither clearly good nor clearly bad.',
+  pos: 'News that’s positive for the stock. We now say “up” only on high-impact headlines, never on filings.',
+  neg: 'News that’s negative for the stock. We now say “down” only on high-impact headlines, never on filings.',
+  neu: 'News that’s neither clearly positive nor clearly negative.',
+}
+const NOTES_WITH_MOVES: Record<Tone, string> = {
+  ...NOTES,
+  pos: 'News that’s positive for the stock, and sharp rises in price. We now say “up” only on high-impact headlines.',
+  neg: 'News that’s negative for the stock, and sharp falls in price. We now say “down” only on high-impact headlines.',
 }
 const TONES = ['pos', 'neg', 'neu'] as const
 const SHUT_KEY = 'quantradar.collapsed'
@@ -47,9 +52,9 @@ export function DayList({ rows, tz, empty }: { rows: Row[]; tz: string; empty: s
   ))
 }
 
-/** Good and bad news side by side, with everything that is neither in a narrower third column.
- *  Each folds into a thin rail that keeps its count. On phones the three become tabs. */
-export default function Columns({ rows, tz, loading, sort }: { rows: Row[]; tz: string; loading: boolean; sort: Sort }) {
+/** Positive and negative side by side, with everything that is neither in a narrower third column.
+ *  Each folds into a thin rail that keeps its count. On phones the three become tabs. `moves`: price moves are mixed in. */
+export default function Columns({ rows, tz, loading, sort, moves = false }: { rows: Row[]; tz: string; loading: boolean; sort: Sort; moves?: boolean }) {
   const [tab, setTab] = useState<Tone>('pos')
   const [all, setAll] = useState<Record<Tone, boolean>>({ pos: false, neg: false, neu: false })
   const [shut, setShut] = useState<Tone[]>(() => {
@@ -76,7 +81,7 @@ export default function Columns({ rows, tz, loading, sort }: { rows: Row[]; tz: 
 
   return (
     <>
-      <div ref={row} className="tabs slides" data-tone={tab} role="tablist" aria-label="Good, bad or neither">
+      <div ref={row} className="tabs slides" data-tone={tab} role="tablist" aria-label="Positive, negative or neither">
         {TONES.map((k) => (
           <button key={k} type="button" role="tab" aria-selected={tab === k} className={`t-${k}`} onClick={() => setTab(k)}>
             <Mark tone={k} />{TITLES[k]} <span className="count num">{count(k)}</span>
@@ -97,7 +102,7 @@ export default function Columns({ rows, tz, loading, sort }: { rows: Row[]; tz: 
                   {shut.includes(k) ? 'Show' : 'Hide'}<span className="sr-only"> {TITLES[k]}</span></button>
               </h2>
               <div id={`c-${k}`} className="col-body">
-                <p className="col-note">{NOTES[k]}</p>
+                <p className="col-note">{(moves ? NOTES_WITH_MOVES : NOTES)[k]}</p>
                 <DayList rows={rest > 0 ? list.slice(0, FIRST) : list} tz={tz} empty={loading ? 'Loading…' : 'None.'} />
                 {rest > 0 && <button type="button" className="btn show-rest" onClick={(e) => showRest(k, e.currentTarget.parentElement)}>Show {rest} more</button>}
               </div>

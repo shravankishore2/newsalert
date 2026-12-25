@@ -203,8 +203,10 @@ class GeminiClassifier:
         for it in retry:
             try:
                 single = self._parse(await self._call([it]), {it.id})
-            except QuotaExhausted:
-                break   # leave the rest pending; they will be retried when quota returns
+            except GeminiError:
+                # quota, server or network trouble: keep what the batch call gave us (the requests are already
+                # counted); the rest stay pending and are retried later
+                break
             if it.id in single:
                 got[it.id] = single[it.id]
             else:

@@ -21,7 +21,7 @@ never shows that text anyway._
 ## What it is
 
 A 24/7 service reads NSE corporate announcements and BusinessLine's RSS feeds. It
-classifies each item (event type, affected stocks, good or bad news, and impact) and
+classifies each item (event type, affected stocks, positive or negative for each, and impact) and
 pushes a news alert to a dashboard within seconds to a few minutes of publication. During
 market hours it also polls Dhan for all 500 stocks plus NIFTY 50 every minute. Those
 prices are used to grade the news calls (an event study against NIFTY), not to generate
@@ -73,28 +73,32 @@ but they are too few to move the overall rate much. A false alert is one where t
 gives back more than half the move within 30 minutes. The settings came from the US build
 and weren't retuned for NSE.
 
-**News calls (live, 2026-09-28 to 2026-12-18, counted 2026-12-19).** 5,053 news alerts
-over 51 trading days gave 1,523 up/down calls, counting a stock once per direction and day.
-They are no better than a coin flip: 50.7% right after 15 minutes (CI 48.2–53.3%, n = 1,496),
-49.2% after an hour and 47.2% by the close (CI 44.7–49.7%, n = 1,518). An early lead for calls
+**News calls (live, sent 2026-09-28 to 2026-12-19, counted 2026-12-22).** 5,065 news alerts
+over 52 trading days gave 1,538 up/down calls, counting a stock once per direction and day.
+They are no better than a coin flip: 50.7% right after 15 minutes (CI 48.2–53.2%, n = 1,511),
+49.2% after an hour and 47.2% by the close (CI 44.7–49.7%, n = 1,533). An early lead for calls
 on the company the news is about (60.5% after 15 minutes over the first eight days) didn't
 last.
 
 | Impact | Right after 15 min | Right by the close |
 |---|---|---|
 | High | 59% (60 of 102, CI 49–68%) | 57% (59 of 103, CI 48–66%) |
-| Medium | 47% (260 of 553, CI 43–51%) | 41% (231 of 561, CI 37–45%) |
-| Low | 52% (459 of 879, CI 49–56%) | 50% (445 of 893, CI 47–53%) |
+| Medium | 47% (283 of 608, CI 43–50%) | 41% (251 of 616, CI 37–45%) |
+| Low | 52% (469 of 901, CI 49–55%) | 49% (452 of 915, CI 46–53%) |
 
-So since 19 December 2026 **only high-impact news gets an up or down call**, about two a trading
-day. Medium and low still show whether the news is good or bad, and are still scored, but make no
-claim about the price. High impact isn't proven either: it was picked because it did best over
+(A stock counts once per impact here, so the rows add up to more than the total.)
+
+So since 19 December 2026 (21:48 IST) **only high-impact news gets an up or down call**, about two a
+trading day. That means BusinessLine headlines only: no type of NSE filing is rated high, so filings
+never get a call. Medium and low still sit under Positive or Negative and are still scored, but make
+no call, and Gemini's reason is left out because it often says where the price should go. Alerts from
+before the switch still show the call they had. High impact isn't proven either: it was picked because it did best over
 these same days, and following its calls would have made about 0.0% against NIFTY by the close,
 before costs. New calls are counted separately on the Model performance page. What high impact does
 show is size: 42% of those stocks had moved over 2% against NIFTY 50 by the close, against 24% of
 the rest.
 
-"Down" calls look better than "up" calls (58% against 42% by the close), but that isn't skill: 58%
+"Down" calls look better than "up" calls (57% against 42% by the close), but that isn't skill: 57%
 of stocks in the news with no call at all also trailed NIFTY 50 to the close.
 
 ## Sources, licensing, and why news text isn't public
@@ -134,6 +138,8 @@ cp .env.example .env   # then fill in the values below
 | `DHAN_TOKEN_AUTHORITY` | `1` on the one machine that generates tokens (the VM). Anywhere else, generation refuses unless the command line has `--i-know-this-kills-the-vm-token` — Dhan keeps one token per account, so a second generator kills the first's token |
 | `DHAN_ACCESS_TOKEN` | *Alternative* to PIN + TOTP: a token from web.dhan.co. Used until it expires (24 h) and not refreshed automatically |
 | `DASHBOARD_PASSWORD` | Dashboard login (single user). Required for `serve`; `demo` generates and prints one if unset |
+| `DEMO_PASSWORD` | *Optional.* A separate password for `demo`, which counts wrong guesses on its own. Unset: `DASHBOARD_PASSWORD` |
+| `DASHBOARD_SECRET` | *Optional.* Signs login cookies (32+ random characters), so a restart or deploy doesn't log you out. Without it every start makes a new key |
 | `GEMINI_API_KEY` | Classifies BusinessLine headlines (aistudio.google.com/apikey). Without it, BusinessLine items stay pending; NSE filings are still classified by rules |
 | `FINNHUB_API_KEY` | *Optional.* Earnings expectations for the Results board (free, personal-use terms). Without it the board shows stated figures or the stock reaction |
 
@@ -158,6 +164,7 @@ Dhan account prerequisites:
 .venv/bin/python -m newsalert serve                    # dashboard for live mode (run beside `live`)
 .venv/bin/python -m newsalert fetch-history            # 90 days of 1-min bars from Dhan
 .venv/bin/python -m newsalert replay                   # updates the NSE section of docs/RESULTS.md
+.venv/bin/python -m newsalert cluster-prices           # one-off: store prices by stock and time (after the close)
 .venv/bin/python -m pytest                             # offline test suite
 ```
 
@@ -178,21 +185,23 @@ Three tabs: **Alerts**, **Results**, **Model performance**.
   **Neutral** column for news that is neither. This describes the news, not where the price
   is going. Each shows its count and folds into a
   thin rail, remembered per browser. Below 940 px the columns become tabs.
-- **Column placement:** an alert goes into a column by whether it's good or bad for its **headline
-  company**, meaning the first "direct" stock, or the first stock if there's none.
+- **Column placement:** an alert goes into a column by whether it's positive or negative for its **headline
+  company's stock**, meaning the first "direct" stock, or the first stock if there's none.
 - **One bordered card per alert, always in the same order:** ticker, company and time;
   what happened (the BusinessLine headline, or the kind of NSE filing); a summary clamped
-  to two lines (the feed summary, or else Gemini's reason); the move against NIFTY 50 once
-  it's known; up to three other affected stocks; then expected impact and source. How fast
+  to two lines (the feed summary, or else Gemini's reason if there was a call); the move against NIFTY 50 once
+  it's known; up to three other affected stocks, any with a call first; then expected impact and source. How fast
   it was caught, how sure Gemini was and the full reasoning are on the detail page. Neutral
   cards are shorter.
 - **Sorted by day.** Cards sit under Today, Yesterday or the date, newest first, or
   strongest call first within each day. A column shows 12, then a "Show N more" button.
 - **Impact and the call** are one mark. High impact gets triangles and "Expected up" or
   "Expected down"; medium and low get grey dashes (how many are filled is the impact) and no call.
-  The rule is `CALLED_STRENGTHS` in `newsalert/news/models.py`.
+  The rule is `is_call` in `newsalert/news/models.py`. It goes by when the alert was sent, so
+  one from before 19 December 2026 keeps the call it had, whatever its impact.
 - **Duplicates are threaded.** Alerts for the same headline company and event type
-  within 60 minutes become one entry (newest on top) with "Show N earlier updates".
+  within 60 minutes become one entry with "Show N other updates". It shows the newest, unless
+  an earlier one made a stronger call: a follow-up never hides a call.
 - **Opening an alert** grows the card you clicked into its article, and going back (the link,
   or the browser's Back) shrinks it into the same card, with your scroll, filters and "Show
   more" as you left them. It uses the browser's View Transitions (`web/src/grow.ts`, timing
@@ -249,12 +258,13 @@ Three tabs: **Alerts**, **Results**, **Model performance**.
   housekeeping (commercial paper, NCD interest) is excluded.
 
 **Model performance.** Answers in plain words, with the tables folded away underneath:
-- **News calls:** how many were right by the close, against a coin flip, with the range the
-  true rate probably lies in, and how the calls since the high-impact-only rule are doing; then by
-  impact (medium and low too, though they aren't called), by how long you wait and by kind of news,
-  and the latest scored calls one by one. Counted live from the database
+- **News calls:** how many high-impact calls were right by the close, against a coin flip, with
+  the range the true rate probably lies in; what every call before the high-impact-only rule came
+  to; and how the calls sent since are doing, which is the only part that gets a verdict. Then by
+  impact (medium and low too, though they're no longer called), by how long you wait and by kind of
+  news, and the latest scored calls one by one. Counted live from the database
   (`/api/performance`), with the event study's rules. Groups under 10 calls are greyed out,
-  and there's no verdict before 10 trading days.
+  and there's no verdict before 30 calls over 10 trading days.
 - **Price alerts:** how often a move held for 30 minutes, for what was sent and what the
   filters blocked, from the replays in `docs/RESULTS.md`.
 - **Speed:** typical and 95th-percentile time from publication to alert, per source.
@@ -334,9 +344,14 @@ Run the monitor and the dashboard as two processes (they share `data/alerts.db`)
 - **Single user.** The password comes from `DASHBOARD_PASSWORD` and is compared in
   constant time.
 - **Session:** an HMAC-signed, HttpOnly, SameSite=Strict cookie (Secure over HTTPS)
-  that expires after 12 h. It's signed with a random per-process key, so restarting
-  the server logs you out.
-- **Lockout:** 5 wrong passwords within 5 minutes lock logins for 60 s.
+  that expires after 12 h. It's signed with `DASHBOARD_SECRET`, so restarts keep you
+  logged in; without it, with a random per-process key, so restarting logs you out.
+  Logging out is remembered in memory only: after a restart, a logged-out cookie works
+  again until it expires.
+- **Lockout:** 5 wrong passwords within 5 minutes lock logins from that address for 60 s.
+  After 300 wrong passwords in an hour from anywhere, addresses that have failed lately
+  are locked until the hour is up. An address that has logged in, or hasn't failed, can
+  still try, so a flood of guesses can't lock you out.
 - Every data endpoint and the push stream return 401 without a valid session. Only the
   login page and `/api/health` are public.
 - The server binds to localhost by default and warns if you bind it elsewhere.
@@ -455,10 +470,13 @@ npm --prefix web run lint
    - **Start:** each affected stock's return vs NIFTY 50 is measured from the alert
      time, or from the next open for news outside market hours.
    - **Horizons:** +15 min, +1 h and the close, using the live 60-second LTP samples.
-   - **Scoring:** hit rates by impact, by event type and by relation (direct vs second-order),
-     against a random-direction baseline of 50% (exact binomial test, Wilson 95% CI).
+   - **Clean-up:** once scoring is done, live prices older than `quotes_keep_days` (120) are
+     deleted. Alerts, news and scores stay; only price charts that old go blank.
+   - **Scoring:** hit rates by impact, then for high impact by event type and by relation (direct
+     vs second-order), against a random-direction baseline of 50% (exact binomial test, Wilson
+     95% CI).
    - **Repeats:** a stock counts once per direction and trading day (the first call), so
-     several articles on one story are one call.
+     several articles on one story are one call. By impact, it counts once for each impact.
    - **Tried and dropped (19 Dec 2026):** a second opinion on each headline from VADER, a
      word-scoring library. Calls it agreed with looked 79% right after 15 minutes in a sample
      of 38, then 51% (150 of 296) on alerts outside that sample, the same as the rest (50%).
@@ -665,11 +683,12 @@ What this means for the design:
 ## Market hours and holidays
 
 - Session **09:15–15:30 IST**, Monday–Friday, minus NSE trading holidays.
-- The 2026 equity-segment (CM) holiday list is in `config.yaml`, copied from NSE's
-  holiday calendar on 2026-09-27. It's stored as static config because NSE's terms
-  forbid automated collection from its website (below).
+- The equity-segment (CM) holiday lists are in `config.yaml`: 2026 from NSE's holiday
+  calendar (copied 2026-09-27), 2027 from NSE circular NSE/CMTR/78111 (22 Dec 2026).
+  They're static config because NSE's terms forbid automated collection from its website
+  (below).
 - **Update it once a year.** A year missing from the list logs a warning and treats every
-  weekday as a trading day.
+  weekday as a trading day. A test fails from 1 December until next year's list is in.
 - Special sessions (Diwali Muhurat trading) aren't modelled.
 
 ## News sources

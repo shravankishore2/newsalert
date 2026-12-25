@@ -2,10 +2,12 @@
 
 import json
 import re
+import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
 
+from newsalert.news.models import CALLED_SINCE
 from newsalert.signals import Alert
 from newsalert.store import Store
 from newsalert.web import guest as gv
@@ -151,17 +153,31 @@ def test_guest_news_shows_what_it_should(env):
     assert (bl["event_type"], bl["source_name"], bl["url"]) == (
         "order/contract win", "BusinessLine", "https://www.thehindubusinessline.com/a/1")
     alpha, beta = bl["stocks"]
-    assert (alpha["ticker"], alpha["direction"], alpha["strength"], alpha["called"]) == ("ALPHA", "up", "medium", False)
+    assert (alpha["ticker"], alpha["direction"], alpha["strength"], alpha["called"]) == ("ALPHA", "up", "medium", True)      # sent while every impact was called
     # move since the alert: last price at/before the alert -> latest, as a fraction
     assert alpha["move_since_alert"] == pytest.approx(RAW_PRICES[2] / RAW_PRICES[0] - 1)
     assert (beta["ret_15m"], beta["abn_15m"]) == (0.004, 0.002)
     assert bl["linked_price_moves"] == [{"symbol": "ALPHA", "direction": 1, "move": 0.0302, "minutes_after": 10.0}]
-    assert bl["reasoning"] == ("Gemini read the article as order/contract win, 85% confident. ALPHA (direct): good news, "
-                               "medium impact, no call. Also flagged: BETA (sector peer): good news, low impact, no call.")
+    assert bl["reasoning"] == ("Gemini read the article as order/contract win, 85% confident. ALPHA (direct): expected up, "
+                               "medium impact. Also flagged: BETA (sector peer): expected up, low impact.")
     assert nse["source_name"] == "NSE" and nse["classifier"] == "rules"
     assert nse["url"] is None          # NSE requires written permission to link (guest.LINKABLE_SOURCES)
-    assert nse["reasoning"] == "Exchange-filing rule for order/contract win. ALPHA (direct): good news, medium impact, no call."
+    assert nse["reasoning"] == "Exchange-filing rule for order/contract win. ALPHA (direct): expected up, medium impact."
     assert nse["stocks"][0]["ret_close"] == 0.0123 and nse["stocks"][0]["move_since_alert"] is None
+
+
+def test_only_high_impact_is_called_since_the_switch(env, tmp_path):
+    """The rule goes by when an alert was sent: the same news sent after the switch has no call, and no hint of one."""
+    client, _ = env
+    with sqlite3.connect(tmp_path / "alerts.db") as conn:
+        conn.execute("UPDATE news_alerts SET created_at = ?", (CALLED_SINCE.timestamp(),))
+    conn.close()
+    bl = min(client.get("/guest/api/news", params=K).json()["items"], key=lambda n: n["id"])
+    assert [s["called"] for s in bl["stocks"]] == [False, False]
+    assert "ALPHA (direct): positive for the stock, medium impact, no call." in bl["reasoning"]
+    assert client.post("/api/login", json={"password": PW}).status_code == 204
+    body = client.get("/api/news").text + client.get("/api/news/1").text
+    assert HEADLINE in body and GEMINI_REASON not in body       # the reason can say where the price should go
 
 
 def test_guest_meta_and_stream_are_clean(env):
@@ -261,3 +277,26 @@ def test_stream_slots_cap_per_client():
     assert s.take("b") and not s.take("c")
     s.give("a")
     assert s.take("c")
+
+
+def test_move_since_alert_never_reads_months_of_prices():
+    """An old alert that will never be scored ("no price at t0") once made the guest view read every price from the
+    alert up to now, on the server's only thread: one such lookup took 5.6 s on the live site and froze every request."""
+    windows = []
+
+    def prices(sym, a, b):
+        windows.append(b - a)
+        return [(a + 1, 100.0), (b, 101.0)]
+
+    stock = {"ticker": "ALPHA", "relation": "direct", "direction": "up", "strength": "high", "called": True}
+    base = {"id": 1, "source": "businessline", "url": None, "event_type": "results", "classifier": "gemini",
+            "confidence": 0.9}
+    now = T0 + 72 * 86400
+    never = gv.guest_news(base | {"created_at": T0, "stocks": [stock | {"evaluated_at": T0 + 86400,
+                                                                         "eval_note": "no price at t0"}]}, prices, now)
+    stalled = gv.guest_news(base | {"created_at": T0, "stocks": [stock]}, prices, now)   # the nightly job stopped
+    assert never["stocks"][0]["move_since_alert"] is None and stalled["stocks"][0]["move_since_alert"] is None
+    assert windows == []
+    fresh = gv.guest_news(base | {"created_at": now - 3600, "stocks": [stock]}, prices, now)
+    assert fresh["stocks"][0]["move_since_alert"] == pytest.approx(0.01)
+    assert max(windows) <= gv.MOVE_SINCE_MAX_S + 900

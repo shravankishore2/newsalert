@@ -37,18 +37,20 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 CREATE INDEX IF NOT EXISTS alerts_run ON alerts(run_id, variant);
 CREATE INDEX IF NOT EXISTS alerts_symbol_ts ON alerts(symbol, ts);
+-- Prices are stored in (symbol, ts) order, so one stock's prices sit on a few neighbouring pages. Older databases
+-- have them in arrival order (one scattered page per row) until `python -m newsalert cluster-prices` rebuilds them.
 CREATE TABLE IF NOT EXISTS quotes (
     symbol TEXT NOT NULL,
     ts INTEGER NOT NULL,
     price REAL NOT NULL,
     PRIMARY KEY (symbol, ts)
-);
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS bars (
     symbol TEXT NOT NULL,
     ts INTEGER NOT NULL,
     close REAL NOT NULL,
     PRIMARY KEY (symbol, ts)
-);
+) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS bars_ts ON bars(ts);
 CREATE TABLE IF NOT EXISTS news_items (
     id INTEGER PRIMARY KEY,
@@ -234,7 +236,11 @@ class Store:
 
     # --- live quotes --------------------------------------------------------
     def insert_quote(self, symbol: str, ts: int, price: float) -> None:
-        self.conn.execute("INSERT OR IGNORE INTO quotes VALUES (?,?,?)", (symbol, ts, price))
+        self.insert_quotes([(symbol, ts, price)])
+
+    def insert_quotes(self, rows: Iterable[tuple[str, int, float]]) -> None:
+        """A whole cycle's prices in one commit (one disk sync, not 501)."""
+        self.conn.executemany("INSERT OR IGNORE INTO quotes VALUES (?,?,?)", rows)
         self.conn.commit()
 
     # --- historical bars ------------------------------------------------------
@@ -269,11 +275,45 @@ class Store:
 
     def prices_between(self, table: str, symbol: str, start: int, end: int,
                        session: tuple[int, int, int] | None = None) -> list[tuple[int, float]]:
+        return _prices(self.conn, table, symbol, start, end, session)
+
+    def clustered(self, table: str) -> bool | None:
+        """Whether a price table is stored in (symbol, ts) order; None if there's no such table."""
+        row = self.conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+        return None if row is None else "WITHOUT ROWID" in row[0].upper()
+
+    def cluster_prices(self, table: str) -> int | None:
+        """Rebuild `quotes` or `bars` in (symbol, ts) order. Reading one stock's prices then touches a few pages
+        instead of one per row (on the VM, 16,138 rows took 5.6 s from disk). One transaction: readers see the old
+        table until it commits, writers wait. The table is read in storage order and sorted, never through its index
+        (that would be the same scattered reads). Returns the rows copied, or None if there was nothing to do."""
+        if table not in ("quotes", "bars") or self.clustered(table) is not False:
+            return None
         col = "close" if table == "bars" else "price"
-        where, args = self._session_sql(session)
-        return self.conn.execute(
-            f"SELECT ts, {col} FROM {table} WHERE symbol=? AND ts>? AND ts<=?{where} ORDER BY ts",
-            (symbol, start, end, *args)).fetchall()
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self.conn.execute(f"CREATE TABLE {table}_clustered (symbol TEXT NOT NULL, ts INTEGER NOT NULL, "
+                              f"{col} REAL NOT NULL, PRIMARY KEY (symbol, ts)) WITHOUT ROWID")
+            n = self.conn.execute(f"INSERT INTO {table}_clustered SELECT symbol, ts, {col} FROM {table} NOT INDEXED "
+                                  "ORDER BY symbol, ts").rowcount
+            self.conn.execute(f"DROP TABLE {table}")
+            self.conn.execute(f"ALTER TABLE {table}_clustered RENAME TO {table}")
+            if table == "bars":
+                self.conn.execute("CREATE INDEX IF NOT EXISTS bars_ts ON bars(ts)")
+            self.conn.commit()
+        except BaseException:
+            self.conn.rollback()
+            raise
+        return n
+
+    def prune_quotes(self, before: float) -> int:
+        """Delete live prices from before a time. Goes stock by stock through the (symbol, ts) key, so it never
+        scans the whole table. Returns the rows deleted."""
+        n, symbol = 0, ""
+        with self.conn:
+            while symbol := self.conn.execute("SELECT min(symbol) FROM quotes WHERE symbol > ?", (symbol,)).fetchone()[0]:
+                n += self.conn.execute("DELETE FROM quotes WHERE symbol = ? AND ts < ?", (symbol, int(before))).rowcount
+        return n
 
     def trading_days(self, table: str) -> int:
         return self.conn.execute(f"SELECT COUNT(DISTINCT date(ts, 'unixepoch')) FROM {table}").fetchone()[0]
@@ -281,3 +321,21 @@ class Store:
     def bar_summary(self, table: str) -> tuple[int, int, int | None, int | None]:
         return self.conn.execute(
             f"SELECT COUNT(*), COUNT(DISTINCT symbol), MIN(ts), MAX(ts) FROM {table}").fetchone()
+
+
+def _prices(conn: sqlite3.Connection, table: str, symbol: str, start: int, end: int,
+            session: tuple[int, int, int] | None = None) -> list[tuple[int, float]]:
+    col = "close" if table == "bars" else "price"
+    where, args = Store._session_sql(session)
+    return conn.execute(f"SELECT ts, {col} FROM {table} WHERE symbol=? AND ts>? AND ts<=?{where} ORDER BY ts",
+                        (symbol, start, end, *args)).fetchall()
+
+
+def read_prices(path: str | Path, table: str, symbol: str, start: int, end: int,
+                session: tuple[int, int, int] | None = None) -> list[tuple[int, float]]:
+    """Store.prices_between on its own read-only connection, so the web server can call it from any thread."""
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        return _prices(conn, table, symbol, start, end, session)
+    finally:
+        conn.close()

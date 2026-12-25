@@ -5,6 +5,7 @@ NSE announcements are never sent to an LLM and their text is never stored. The f
 subject is mapped to an event type here, in memory; only the derived fields are kept.
 The only affected stock is the announcing company (relation "direct"). A direction is
 given only where the event type implies one; otherwise it is left unknown (None).
+No rule gives high impact, so a filing never gets an up or down call (models.CALLED_STRENGTHS).
 """
 
 from __future__ import annotations

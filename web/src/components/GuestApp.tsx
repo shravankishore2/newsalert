@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ago, fmtDuration, fmtTime, pct } from '../api'
 import { guestApi, type GuestMeta, type GuestNews, type GuestStatus, type GuestStock } from '../guest'
-import { columnOf, eventLabel, primaryStock, SORTS, strengthOf, threadNews, type Sort, type Thread } from '../news'
+import { columnOf, eventLabel, leadOf, primaryStock, rankOf, SORTS, threadNews, type Sort, type Thread } from '../news'
 import { closeOnLeave } from '../stream'
 import { Move } from './Bits'
 import Card from './Card'
@@ -29,17 +29,17 @@ function how(n: GuestNews) {
 }
 
 function GuestCard({ th, meta, fresh }: { th: Thread<GuestNews>; meta: GuestMeta; fresh: boolean }) {
-  const n = th.items[0]
+  const n = leadOf(th)
   const p = primaryStock(n)
   const quiet = columnOf(n) === 'neu'
-  const older = th.items.length - 1
+  const rest = th.items.length - 1
   const done = outcome(p, meta.index_name)
   const moves = [...(done ? [done] : []),
     ...n.linked_price_moves.map((x) => <span key={`${x.symbol}-${x.minutes_after}`}><Move v={x.move} /> move {Math.round(x.minutes_after)} min later</span>)]
   return (
     <Card time={fmtTime(n.created_at, meta.timezone)} stock={p} quiet={quiet} fresh={fresh} title={eventLabel(n.event_type)}
       others={n.stocks.filter((s) => s !== p)} moves={moves.length ? moves : null}
-      note={quiet && n.classifier === 'rules' ? null : <>{how(n)}{older > 0 && `. ${older} earlier update${older > 1 ? 's' : ''} within the hour`}</>}
+      note={quiet && n.classifier === 'rules' ? null : <>{how(n)}{rest > 0 && `. ${rest} other update${rest > 1 ? 's' : ''} within the hour`}</>}
       source={n.url ? <a href={n.url} target="_blank" rel="noopener noreferrer">Read at {n.source_name}</a>
         : n.classifier === 'rules' ? 'NSE filing' : n.source_name} />
   )
@@ -92,10 +92,11 @@ export default function GuestApp() {
   if (error) return <main className="gate"><div><p className="brand"><img src="/favicon.svg" alt="" width="28" height="28" />QuantRadar</p><p>{error}</p></div></main>
   if (!meta) return <div className="gate" aria-busy="true" />
 
-  const rows: Row[] = threadNews(all).map((th) => ({
-    key: th.key, t: th.items[0].created_at, tone: columnOf(th.items[0]), alerts: th.items.length,
-    strength: strengthOf(primaryStock(th.items[0])?.strength), node: <GuestCard th={th} meta={meta} fresh={th.items.some((x) => freshIds.has(x.id))} />,
-  }))
+  const rows: Row[] = threadNews(all).map((th) => {
+    const n = leadOf(th)
+    return { key: th.key, t: n.created_at, tone: columnOf(n), alerts: th.items.length, strength: rankOf(n),
+      node: <GuestCard th={th} meta={meta} fresh={th.items.some((x) => freshIds.has(x.id))} /> }
+  })
   const loadMore = async () => {
     const last = news?.[news.length - 1]
     if (!last) return
@@ -119,7 +120,7 @@ export default function GuestApp() {
         <div className="intro">
           <h1>Which way will the news move the stock?</h1>
           <p>QuantRadar watches NSE filings and BusinessLine headlines as they come out, works out which Nifty 500 company each
-            one affects, and says up or down when the impact is high. Once the session closes, it checks its calls against the price.</p>
+            one affects, and says up or down when a headline’s impact is high. Once the session closes, it checks its calls against the price.</p>
           <p className="muted" role="note">{meta.banner}</p>
         </div>
         <div className="toolbar">
