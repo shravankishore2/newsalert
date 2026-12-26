@@ -76,14 +76,13 @@ export default function NewsDetail({ me, id }: { me: Me; id: number }) {
               {n.stocks.map((s) => (
                 <li key={`${s.ticker}-${s.relation}`}>
                   <div className="who-row"><strong className="tk">{s.ticker}</strong><Signal {...s} /></div>
-                  <p>{s.direction === 'up' ? 'Positive for the stock' : s.direction === 'down' ? 'Negative for the stock' : 'Neither clearly positive nor negative'}{s.relation !== 'direct' ? `, as a ${s.relation}` : ''}.{!s.called && ' No call.'}
-                    {n.classifier === 'gemini' && s.reason ? ` ${s.reason}` : ''}</p>
+                  <p>{s.direction === 'up' ? 'Read as likely to lift the share price' : s.direction === 'down' ? 'Read as likely to push the share price down' : 'No clear direction for the share price'}{s.relation !== 'direct' ? `, as a ${s.relation}` : ''}.{!s.called && ' No call.'}
+                    {n.classifier === 'gemini' && s.called && s.reason ? ` ${s.reason}` : ''}</p>
                 </li>
               ))}
             </ul>
-            {n.stocks.some((s) => s.direction && s.strength !== 'high') && <p className="secondary">{n.stocks.some((s) => s.direction && !s.called)
-              ? `Only high-impact headlines get an up or down call${filing ? ', never filings' : ''}. On the rest we were `
-              : 'We have since stopped calling medium and low impact, where we were '}
+            {n.stocks.some((s) => s.direction && !s.called) && <p className="secondary">
+              Only high-impact headlines get an up or down call{filing && ', never filings'}. On the rest we were{' '}
               <Link to="/performance">no better than a coin flip</Link>.</p>}
             <p className="secondary">{n.classifier === 'gemini'
               ? <>Gemini read the headline and feed summary{n.confidence !== null ? `, and was ${Math.round(n.confidence * 100)}% sure` : ''}.</>

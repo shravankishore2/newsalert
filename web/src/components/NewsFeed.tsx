@@ -64,7 +64,7 @@ function NewsCard({ thread, me, fresh }: { thread: Thread; me: Me; fresh: boolea
   return (
     <Card time={fmtTime(n.created_at, tz)} stock={p} quiet={quiet} fresh={fresh}
       title={<Link to={`/news/${n.id}`} className="stretched">{titleOf(n)}</Link>}
-      summary={quiet ? null : n.summary ?? (n.classifier === 'gemini' ? p?.reason : null)}
+      summary={quiet ? null : n.summary ?? (n.classifier === 'gemini' && p?.called ? p.reason : null)}
       others={n.stocks.filter((s) => s.ticker !== p?.ticker)} moves={moves.length ? moves : null}
       source={n.source === 'nse' ? 'NSE filing' : 'BusinessLine'}>
       {rest.length > 0 && (

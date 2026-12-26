@@ -170,7 +170,8 @@ def _effect(s: dict) -> str:
     impact = f", {s['strength']} impact" if s.get("strength") else ""
     if s.get("called"):
         return f"{who}: expected {d}{impact}"
-    lean = {"up": "positive for the stock", "down": "negative for the stock"}.get(d, "neither clearly positive nor negative")
+    lean = {"up": "read as likely to lift the share price",
+            "down": "read as likely to push the share price down"}.get(d, "no clear direction for the share price")
     return f"{who}: {lean}{impact}, no call"
 
 

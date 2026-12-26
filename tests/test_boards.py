@@ -149,6 +149,7 @@ def test_results_board_bases_and_merging():
     assert beta["basis"] == "reaction" and not beta["reaction"]["provisional"]
     assert beta["gauge"]["value"] == pytest.approx(3.1) and beta["gauge"]["label"] == "strong positive reaction"
     assert "filed its financial results with NSE" in beta["briefing"]
+    assert "Profit beat" not in json.dumps(cards)                       # Gemini's reason can say where the price should go
     # with expectations, the gauge switches to surprise and a verdict
     store.conn.execute("INSERT INTO earnings_expectations VALUES ('ALPHA','2026-09-28',2,2027,10,11.5,NULL,NULL,'finnhub',?)", (NOW,))
     alpha = next(c for c in results_board(store.conn, INFO, price_fn(), CAL, "NIFTY50", NOW) if c["ticker"] == "ALPHA")

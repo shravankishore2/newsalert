@@ -21,7 +21,7 @@ never shows that text anyway._
 ## What it is
 
 A 24/7 service reads NSE corporate announcements and BusinessLine's RSS feeds. It
-classifies each item (event type, affected stocks, positive or negative for each, and impact) and
+classifies each item (event type, affected stocks, expected price direction for each, and impact) and
 pushes a news alert to a dashboard within seconds to a few minutes of publication. During
 market hours it also polls Dhan for all 500 stocks plus NIFTY 50 every minute. Those
 prices are used to grade the news calls (an event study against NIFTY), not to generate
@@ -182,15 +182,15 @@ Three tabs: **Alerts**, **Results**, **Model performance**.
 **Alerts: the news feed, in columns.**
 
 - **Positive** (▲ green) and **Negative** (▼ red) sit side by side, with a slimmer
-  **Neutral** column for news that is neither. This describes the news, not where the price
-  is going. Each shows its count and folds into a
-  thin rail, remembered per browser. Below 940 px the columns become tabs.
-- **Column placement:** an alert goes into a column by whether it's positive or negative for its **headline
+  **Neutral** column for news that is neither. This is the direction the news is expected to
+  push the price, which only counts as a call when the impact is high. Each shows its count
+  and folds into a thin rail, remembered per browser. Below 940 px the columns become tabs.
+- **Column placement:** an alert goes into a column by the expected price direction of its **headline
   company's stock**, meaning the first "direct" stock, or the first stock if there's none.
 - **One bordered card per alert, always in the same order:** ticker, company and time;
   what happened (the BusinessLine headline, or the kind of NSE filing); a summary clamped
   to two lines (the feed summary, or else Gemini's reason if there was a call); the move against NIFTY 50 once
-  it's known; up to three other affected stocks, any with a call first; then expected impact and source. How fast
+  it's known; other affected stocks (every one with a call, otherwise up to three); then expected impact and source. How fast
   it was caught, how sure Gemini was and the full reasoning are on the detail page. Neutral
   cards are shorter.
 - **Sorted by day.** Cards sit under Today, Yesterday or the date, newest first, or
@@ -413,6 +413,7 @@ follows the same rules as ORBITAL's guest view:
 ```bash
 npm --prefix web run dev     # Vite on :5173, proxies /api to the Python server on :8000
 npm --prefix web run lint
+npm --prefix web test           # what the pages say about calls (Node 22+, no extra packages)
 ```
 
 ## News pipeline
@@ -525,6 +526,7 @@ Operations:
 systemctl list-timers newsalert-live.timer            # next run
 journalctl -u newsalert-live -f                       # today's session
 .venv/bin/python -m newsalert is-trading-window       # would today's run start?
+export PATH=~/.local/node/bin:$PATH   # npm isn't on the PATH over a plain `ssh host 'command'`
 cd ~/newsalert && git pull --rebase --autostash && .venv/bin/pip install -e . && npm --prefix web ci && npm --prefix web run build && sudo systemctl restart newsalert-web newsalert-news newsalert-demo
 ```
 

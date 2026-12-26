@@ -14,8 +14,10 @@ export default function Card({ time, stock, title, summary, others = [], moves, 
   note?: ReactNode; source: ReactNode; quiet?: boolean; fresh?: boolean; children?: ReactNode
 }) {
   const name = stock ? companyName(stock.name, stock.ticker) : ''
-  const also = [...others].sort((a, b) => callOf(b) - callOf(a))       // a stock with a call is never the one left out
-  const hidden = also.length - MAX_OTHERS
+  // stocks with a call come first, and all of them are listed
+  const also = [...others].sort((a, b) => callOf(b) - callOf(a))
+  const listed = Math.max(MAX_OTHERS, others.filter((s) => s.called).length)
+  const hidden = also.length - listed
   return (
     <article className={`card${quiet ? ' quiet' : ''}${fresh ? ' fresh' : ''}`}>
       <div className="card-top">
@@ -27,7 +29,7 @@ export default function Card({ time, stock, title, summary, others = [], moves, 
       {moves && <p className="moves">{moves}</p>}
       {note && <p className="note">{note}</p>}
       {others.length > 0 && (
-        <p className="also">Also {also.slice(0, MAX_OTHERS).map((s) => (
+        <p className="also">Also {also.slice(0, listed).map((s) => (
           <span key={`${s.ticker}-${s.relation}`} title={`${s.relation}${s.called ? `, expected ${s.direction}` : ''}`}>
             {s.called && <Mark tone={toneOf(s.direction)} />}{s.ticker}{s.called && <span className="sr-only">, expected {s.direction}</span>}</span>
         ))}{hidden > 0 && `and ${hidden} more`}</p>

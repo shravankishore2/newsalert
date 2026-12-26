@@ -28,7 +28,7 @@ function how(n: GuestNews) {
     : `Gemini read the headline${n.confidence !== null ? `, ${Math.round(n.confidence * 100)}% sure` : ''}${after}`
 }
 
-function GuestCard({ th, meta, fresh }: { th: Thread<GuestNews>; meta: GuestMeta; fresh: boolean }) {
+export function GuestCard({ th, meta, fresh }: { th: Thread<GuestNews>; meta: GuestMeta; fresh: boolean }) {
   const n = leadOf(th)
   const p = primaryStock(n)
   const quiet = columnOf(n) === 'neu'

@@ -174,10 +174,21 @@ def test_only_high_impact_is_called_since_the_switch(env, tmp_path):
     conn.close()
     bl = min(client.get("/guest/api/news", params=K).json()["items"], key=lambda n: n["id"])
     assert [s["called"] for s in bl["stocks"]] == [False, False]
-    assert "ALPHA (direct): positive for the stock, medium impact, no call." in bl["reasoning"]
+    assert "ALPHA (direct): read as likely to lift the share price, medium impact, no call." in bl["reasoning"]
     assert client.post("/api/login", json={"password": PW}).status_code == 204
     body = client.get("/api/news").text + client.get("/api/news/1").text
     assert HEADLINE in body and GEMINI_REASON not in body       # the reason can say where the price should go
+
+
+def test_alerts_from_before_the_switch_keep_their_calls_on_the_dashboard(env, tmp_path):
+    client, _ = env
+    with sqlite3.connect(tmp_path / "alerts.db") as conn:
+        conn.execute("UPDATE news_alerts SET created_at = ?", (CALLED_SINCE.timestamp() - 1,))
+    conn.close()
+    assert client.post("/api/login", json={"password": PW}).status_code == 204
+    n = client.get("/api/news/1").json()
+    assert [(s["strength"], s["called"], s["reason"]) for s in n["stocks"]] == [
+        ("medium", True, GEMINI_REASON), ("low", True, GEMINI_REASON)]
 
 
 def test_guest_meta_and_stream_are_clean(env):

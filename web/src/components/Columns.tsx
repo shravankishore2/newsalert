@@ -9,14 +9,14 @@ import { Mark } from './Bits'
 export type Row = { key: string; t: number; tone: Tone; alerts: number; strength: number; node: ReactNode }
 const TITLES: Record<Tone, string> = { pos: 'Positive', neg: 'Negative', neu: 'Neutral' }
 const NOTES: Record<Tone, string> = {
-  pos: 'News that’s positive for the stock. We now say “up” only on high-impact headlines, never on filings.',
-  neg: 'News that’s negative for the stock. We now say “down” only on high-impact headlines, never on filings.',
-  neu: 'News that’s neither clearly positive nor clearly negative.',
+  pos: 'News read as likely to lift the share price. We now say “up” only on high-impact headlines, never on filings.',
+  neg: 'News read as likely to push the share price down. We now say “down” only on high-impact headlines, never on filings.',
+  neu: 'News with no clear direction for the share price.',
 }
 const NOTES_WITH_MOVES: Record<Tone, string> = {
   ...NOTES,
-  pos: 'News that’s positive for the stock, and sharp rises in price. We now say “up” only on high-impact headlines.',
-  neg: 'News that’s negative for the stock, and sharp falls in price. We now say “down” only on high-impact headlines.',
+  pos: 'News read as likely to lift the share price, and sharp rises in price. We now say “up” only on high-impact headlines, never on filings.',
+  neg: 'News read as likely to push the share price down, and sharp falls in price. We now say “down” only on high-impact headlines, never on filings.',
 }
 const TONES = ['pos', 'neg', 'neu'] as const
 const SHUT_KEY = 'quantradar.collapsed'

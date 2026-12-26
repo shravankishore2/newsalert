@@ -70,7 +70,7 @@ function Bars({ rows, coin = false }: { rows: BarRow[]; coin?: boolean }) {
   )
 }
 
-function NewsCalls({ p, me }: { p: NewsPerformance; me: Me }) {
+export function NewsCalls({ p, me }: { p: NewsPerformance; me: Me }) {
   const t = p.overall
   const waiting = p.waiting > 0 ? ` ${count(p.waiting)} more ${p.waiting === 1 ? 'is' : 'are'} waiting for a market close.` : ''
   const rows = (g: NewsPerformance['by_event'], label: (k: string) => string) => g.map((x) => ({ ...x, label: label(x.key) }))

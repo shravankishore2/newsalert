@@ -12,8 +12,8 @@ from newsalert.market import IST, MarketCalendar
 from newsalert.news.evaluate import binom_two_sided, evaluate_pending, evaluate_stock, event_window, hit_stats, render_news_results
 from newsalert.news.gemini import GeminiClassifier, QuotaExhausted
 from newsalert.news.ingest import Feed, NewsService
-from newsalert.news.models import Classification
-from newsalert.news.rules import classify_nse
+from newsalert.news.models import Classification, is_call
+from newsalert.news.rules import RULES, classify_nse
 from newsalert.ratelimit import RateLimiter
 from newsalert.store import Store
 
@@ -400,6 +400,11 @@ def test_evaluate_stock_abnormal_returns():
     assert "abn_1h" not in late and "abn_15m" in late                         # +1 h would pass the close
     overnight = evaluate_stock(CAL, price_fn(data), "NIFTY50", "ALPHA", datetime(2026, 9, 27, 22, 0, tzinfo=IST).timestamp())
     assert overnight["t0_rule"] == "next open" and overnight["ret_15m"] == pytest.approx(100.15 / 100 - 1)
+
+
+def test_no_filing_rule_makes_a_call():
+    """The column notes, the filing page and the README all say filings are never called."""
+    assert not [r for r in RULES if is_call(r[1], r[2])]
 
 
 def test_hit_stats_and_binomial():

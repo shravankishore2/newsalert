@@ -49,7 +49,7 @@ def results_board(conn: sqlite3.Connection, info, prices, calendar: MarketCalend
     cur.row_factory = sqlite3.Row          # named columns whatever the connection's own row factory is
     rows = cur.execute(
         """SELECT a.id, a.created_at, a.published_at, a.source, a.headline, a.url, a.classifier, a.item_id,
-                  s.ticker, s.relation, s.direction, s.reason, s.abn_15m, s.abn_1h, s.abn_close, s.t0_rule, s.evaluated_at
+                  s.ticker, s.relation, s.direction, s.abn_15m, s.abn_1h, s.abn_close, s.t0_rule, s.evaluated_at
            FROM news_alerts a JOIN news_alert_stocks s ON s.news_alert_id = a.id
            WHERE a.event_type = 'results' AND s.relation = 'direct' AND a.created_at >= ?
            ORDER BY a.created_at DESC""", (now_ts - days * 86400,)).fetchall()
@@ -63,14 +63,12 @@ def results_board(conn: sqlite3.Connection, info, prices, calendar: MarketCalend
         c = cards.setdefault(key, {
             "ticker": r["ticker"], "name": t.get("name", ""), "sector": t.get("sector", ""), "date": day,
             "first_alert_at": r["created_at"], "sources": [], "figures": None, "expectations": None,
-            "reasons": [], "reaction": None, "_alert": r})
+            "reaction": None, "_alert": r})
         c["first_alert_at"] = min(c["first_alert_at"], r["created_at"])
         if r["created_at"] <= c["_alert"]["created_at"]:
             c["_alert"] = r
         c["sources"].append({"source": r["source"], "headline": r["headline"], "url": safe_url(r["url"]),
                              "at": r["created_at"], "classifier": r["classifier"]})
-        if r["reason"] and r["classifier"] == "gemini":
-            c["reasons"].append(r["reason"])
         if has_items and c["figures"] is None:
             item = conn.execute("SELECT classification FROM news_items WHERE id=?", (r["item_id"],)).fetchone()
             if item and item[0]:
